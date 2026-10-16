@@ -27,6 +27,12 @@ from opticstream.state.milestone_wrappers_psoct import oct_batch_processing_mile
 from opticstream.state.oct_project_state import OCT_STATE_SERVICE, OCTBatchId
 from opticstream.state.state_guards import force_rerun_from_payload
 from opticstream.tasks.archive_file import archive_file
+from opticstream.utils.bids_sidecar import (
+    batch_sidecars,
+    bids_sidecars_enabled,
+    bids_sidecars_upload_enabled,
+    write_sidecars,
+)
 from opticstream.hooks.slack_notification_hook import slack_notification_hook
 
 
@@ -42,9 +48,14 @@ def archive_tile_batch(
     acquisition_label: str,
     archive_path: Path,
     archive_tile_name_format: str,
+    sidecars: dict[int, dict[str, Any]] | None = None,
     force_rerun: bool = False,
 ) -> list[str]:
-    """Archive the batch's raw tiles, emit BATCH_ARCHIVED; returns the archived paths."""
+    """Archive the batch's raw tiles, emit BATCH_ARCHIVED; returns the archived paths.
+
+    ``sidecars`` (tile number -> BIDS JSON content) are written next to the validated
+    archives; they join the BATCH_ARCHIVED upload list unless their DANDI upload is off.
+    """
     logger = get_run_logger()
     archive_path.mkdir(parents=True, exist_ok=True)
     with OCT_STATE_SERVICE.open_batch(batch_ident=batch_id) as batch:
@@ -81,12 +92,30 @@ def archive_tile_batch(
             f"{len(files_with_issue)} file(s): " + " | ".join(files_with_issue)
         )
 
+    upload_paths = archived_file_paths + _write_batch_sidecars(
+        sidecars,
+        {ref.tile_number: path for ref, path in zip(file_reference_list, archived_file_paths)},
+        batch_id,
+    )
     emit_batch_psoct_event(
         BATCH_ARCHIVED,
         batch_id,
-        extra_payload={"file_list": archived_file_paths},
+        extra_payload={"file_list": upload_paths},
     )
     return archived_file_paths
+
+
+def _write_batch_sidecars(
+    sidecars: dict[int, dict[str, Any]] | None,
+    image_paths: dict[int, str | Path],
+    batch_id: OCTBatchId,
+) -> list[str]:
+    """Write BIDS sidecars next to archived tiles; returns those to upload to DANDI."""
+    if not sidecars:
+        return []
+    written = write_sidecars(sidecars, image_paths)
+    get_run_logger().info("Wrote %d BIDS sidecars for %s", len(written), batch_id)
+    return [str(path) for path in written] if bids_sidecars_upload_enabled() else []
 
 
 @task(on_failure=[slack_notification_hook])
@@ -98,8 +127,12 @@ def archive_complex_tiles(
     archive_path: Path,
     complex_tile_name_format: str,
     complex_dir: Path,
+    sidecars: dict[int, dict[str, Any]] | None = None,
 ) -> list[str]:
     """gzip each tile's saved complex volume into the archive; returns the archived paths.
+
+    ``sidecars`` are written next to the archives and, unless their DANDI upload is off,
+    included in the returned list (which feeds the complex-tile upload).
 
     Each uncompressed ``<prefix>_complex.nii`` is deleted once the whole batch's
     gzipped archive copies are validated; the archive copies are never deleted.
@@ -132,7 +165,11 @@ def archive_complex_tiles(
     for local in local_paths:
         local.unlink()
     logger.info("Archived %d complex tiles for %s", len(archived), batch_id)
-    return archived
+    return archived + _write_batch_sidecars(
+        sidecars,
+        {ref.tile_number: path for ref, path in zip(file_reference_list, archived)},
+        batch_id,
+    )
 
 
 def emit_batch_complex_archived(batch_id: OCTBatchId, file_list: list[str]) -> None:
@@ -207,6 +244,10 @@ def archive_tile_batch_flow(
         acquisition_label=mosaic_context.acq_for_filenames,
         archive_path=config.archive_path,
         archive_tile_name_format=config.archive_tile_name_format,
+        sidecars=(
+            batch_sidecars(config, mosaic_context, file_reference_list)
+            if bids_sidecars_enabled() else None
+        ),
         force_rerun=force_rerun,
     )
 

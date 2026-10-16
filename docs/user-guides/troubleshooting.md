@@ -19,6 +19,12 @@ Checks:
 - run `opticstream lsm setup PROJECT_NAME` or `opticstream oct setup PROJECT_NAME`
 - verify block names follow project naming conventions used by setup commands
 
+## Turn BIDS sidecar JSON on or off
+
+Set the Prefect Variables `bids-sidecars-enabled` (writing, default `false`) and
+`bids-sidecars-dandi-upload-enabled` (DANDI upload, default `true`) to JSON
+booleans. See [BIDS sidecars](bids_sidecars.md).
+
 ## Disable Slack notifications
 
 In the Prefect UI, create or edit the variable `slack-notifications-enabled`.

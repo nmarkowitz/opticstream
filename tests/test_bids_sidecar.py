@@ -1,0 +1,163 @@
+"""BIDS sidecar JSON for archived raw and complex OCT tiles."""
+import json
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from niizarr import ZarrConfig
+
+from opticstream.config.psoct_scan_config import PSOCTAcquisitionParams, PSOCTScanConfigModel
+from opticstream.flows.psoct import tile_batch_archive_flow as archive_flow
+from opticstream.flows.psoct.utils import mosaic_context_from_ids
+from opticstream.state.oct_project_state import OCTBatchId
+from opticstream.utils import bids_sidecar
+
+
+def scan_config(root="/tmp"):
+    return PSOCTScanConfigModel(
+        project_name="sub-T",
+        project_base_path=Path(root) / "base",
+        archive_path=Path(root) / "archive",
+        acquisition=PSOCTAcquisitionParams(
+            grid_size_x_normal=3, grid_size_x_tilted=2, grid_size_y=2, grid_size_y_tilted=3,
+            tile_size_x_normal=350, tile_size_x_tilted=200, tile_size_y=350, tile_overlap=20.0),
+        zarr_config=ZarrConfig(),
+    )
+
+
+def context(mosaic_id):
+    return mosaic_context_from_ids(slice_id=1, mosaic_id=mosaic_id, mosaics_per_slice=2)
+
+
+def variables(**values):
+    """Patch Prefect Variables read by the sidecar switches."""
+    return patch.object(bids_sidecar.Variable, "get",
+                        side_effect=lambda name, default=None: values.get(name, default))
+
+
+class TileSidecarTests(unittest.TestCase):
+    def test_template_kept_and_geometry_computed(self):
+        cfg = scan_config()
+        sidecar = bids_sidecar.tile_sidecar(cfg, context(1), 1)
+        self.assertEqual(sidecar["BodyPart"], "BRAIN")
+        self.assertEqual(sidecar["SampleFixation"], "4% paraformaldehyde, 2% glutaraldehyde")
+        # scan_resolution_3d is 0.01 mm.
+        self.assertEqual(sidecar["PixelSize"], [10.0, 10.0])
+        self.assertEqual(sidecar["PixelSizeUnits"], "um")
+        self.assertEqual(sidecar["ChunkTransformationMatrixAxis"], ["X", "Y"])
+        # The template itself is never modified.
+        self.assertEqual(cfg.bids_sidecar_template["PixelSize"], [0.23, 0.23])
+
+    def test_matrix_follows_snake_up_right_order(self):
+        cfg, ctx = scan_config(), context(1)
+        matrix = {n: bids_sidecar.tile_sidecar(cfg, ctx, n)["ChunkTransformationMatrix"]
+                  for n in range(1, 7)}
+        # 2 rows per column; one step is 350 px x 0.8 x 10 um = 2800 um.
+        # Column 0 runs up (bottom row first), column 1 runs down, column 2 up again.
+        self.assertEqual(matrix[1], [[1, 0, 0.0], [0, 1, 2800.0], [0, 0, 1]])
+        self.assertEqual(matrix[2], [[1, 0, 0.0], [0, 1, 0.0], [0, 0, 1]])
+        self.assertEqual(matrix[3], [[1, 0, 2800.0], [0, 1, 0.0], [0, 0, 1]])
+        self.assertEqual(matrix[4], [[1, 0, 2800.0], [0, 1, 2800.0], [0, 0, 1]])
+        self.assertEqual(matrix[5][0][2], 5600.0)
+
+    def test_tilted_mosaic_uses_tilted_geometry(self):
+        cfg = scan_config()
+        # Tilted: 3 rows per column, 200 px wide tiles -> x step 1600 um, y step 2800 um.
+        matrix = bids_sidecar.tile_sidecar(cfg, context(2), 4)["ChunkTransformationMatrix"]
+        self.assertEqual(matrix, [[1, 0, 1600.0], [0, 1, 0.0], [0, 0, 1]])
+        first = bids_sidecar.tile_sidecar(cfg, context(2), 1)["ChunkTransformationMatrix"]
+        self.assertEqual(first[1][2], 5600.0)
+
+    def test_sidecar_path(self):
+        self.assertEqual(bids_sidecar.sidecar_path("/a/x_tile-0003_OCT.nii.gz"),
+                         Path("/a/x_tile-0003_OCT.json"))
+        self.assertEqual(bids_sidecar.sidecar_path("/a/x_OCT.nii"), Path("/a/x_OCT.json"))
+
+
+class SwitchTests(unittest.TestCase):
+    def test_defaults_write_off_upload_on(self):
+        with variables():
+            self.assertFalse(bids_sidecar.bids_sidecars_enabled())
+            self.assertTrue(bids_sidecar.bids_sidecars_upload_enabled())
+
+    def test_non_boolean_is_rejected(self):
+        with variables(**{"bids-sidecars-enabled": "true"}):
+            with self.assertRaises(ValueError):
+                bids_sidecar.bids_sidecars_enabled()
+
+
+class ArchiveIntegrationTests(unittest.TestCase):
+    def archive_complex(self, root, upload):
+        complex_dir = root / "complex"
+        complex_dir.mkdir()
+        refs = [SimpleNamespace(tile_number=n) for n in (1, 2)]
+        for n in (1, 2):
+            (complex_dir / f"mosaic_001_image_{n:04d}_complex.nii").write_bytes(b"x")
+        batch = OCTBatchId(project_name="sub-T", slice_id=1, mosaic_id=1, batch_id=1)
+        sidecars = bids_sidecar.batch_sidecars(scan_config(), context(1), [1, 2])
+
+        def submit(local, out):
+            return SimpleNamespace(result=lambda: archive_flow.archive_file.fn(local, out))
+
+        with patch.object(archive_flow, "get_run_logger", return_value=Mock()), \
+             patch.object(archive_flow, "OCT_STATE_SERVICE"), \
+             patch("opticstream.tasks.archive_file.get_run_logger", return_value=Mock()), \
+             patch.object(archive_flow.archive_file, "submit", side_effect=submit), \
+             patch.object(archive_flow, "check_archive_result", return_value=[]), \
+             variables(**{"bids-sidecars-dandi-upload-enabled": upload}):
+            return archive_flow.archive_complex_tiles.fn(
+                batch, refs, acquisition_label="normal0deg", archive_path=root / "archive",
+                complex_tile_name_format="t-{tile_id:04d}_desc-complex_OCT.nii.gz",
+                complex_dir=complex_dir, sidecars=sidecars)
+
+    def test_complex_sidecars_written_and_uploaded(self):
+        with TemporaryDirectory() as root:
+            archived = self.archive_complex(Path(root), upload=True)
+            names = [Path(p).name for p in archived]
+            self.assertEqual(names, ["t-0001_desc-complex_OCT.nii.gz",
+                                     "t-0002_desc-complex_OCT.nii.gz",
+                                     "t-0001_desc-complex_OCT.json",
+                                     "t-0002_desc-complex_OCT.json"])
+            content = json.loads(Path(archived[2]).read_text(encoding="utf-8"))
+            self.assertEqual(content["ChunkTransformationMatrix"][1][2], 2800.0)
+
+    def test_sidecars_written_but_not_uploaded_when_upload_off(self):
+        with TemporaryDirectory() as root:
+            archived = self.archive_complex(Path(root), upload=False)
+            self.assertEqual(len(archived), 2)
+            self.assertTrue((Path(root) / "archive" / "t-0001_desc-complex_OCT.json").is_file())
+
+    def test_raw_archive_flow_passes_sidecars_only_when_enabled(self):
+        batch = OCTBatchId(project_name="sub-T", slice_id=1, mosaic_id=1, batch_id=1)
+        refs = {1: SimpleNamespace(tile_number=1), 2: SimpleNamespace(tile_number=2)}
+        for enabled in (False, True):
+            with patch.object(archive_flow, "get_run_logger", return_value=Mock()), \
+                 patch.object(archive_flow, "build_tile_file_reference_list", return_value=refs), \
+                 patch.object(archive_flow, "archive_tile_batch") as archive, \
+                 variables(**{"bids-sidecars-enabled": enabled}):
+                archive_flow.archive_tile_batch_flow.fn(
+                    batch_id=batch, config=scan_config(), file_list=[Path("a.nii")])
+            sidecars = archive.call_args.kwargs["sidecars"]
+            if enabled:
+                self.assertEqual(sorted(sidecars), [1, 2])
+            else:
+                self.assertIsNone(sidecars)
+
+    def test_raw_batch_upload_list_includes_sidecars(self):
+        with TemporaryDirectory() as root:
+            image = Path(root) / "t-0001_OCT.nii.gz"
+            image.write_bytes(b"x")
+            batch = OCTBatchId(project_name="sub-T", slice_id=1, mosaic_id=1, batch_id=1)
+            sidecars = bids_sidecar.batch_sidecars(scan_config(), context(1), [1])
+            with patch.object(archive_flow, "get_run_logger", return_value=Mock()), \
+                 variables():
+                upload = archive_flow._write_batch_sidecars(sidecars, {1: image}, batch)
+                none = archive_flow._write_batch_sidecars(None, {1: image}, batch)
+            self.assertEqual(upload, [str(Path(root) / "t-0001_OCT.json")])
+            self.assertEqual(none, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

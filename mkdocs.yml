@@ -26,6 +26,7 @@ nav:
       - LSM workflow: user-guides/lsm_workflow.md
       - PS-OCT workflow: user-guides/psoct_workflow.md
       - Deployment: user-guides/deployment.md
+      - BIDS sidecars: user-guides/bids_sidecars.md
       - Troubleshooting: user-guides/troubleshooting.md
   - Concepts:
       - Project overview: concepts/project_overview.md

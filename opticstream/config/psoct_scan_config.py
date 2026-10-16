@@ -434,6 +434,30 @@ class PSOCTScanConfigModel(BaseModel):
             "(supports placeholders: project_name, slice_id, tile_id, acq)"
         ),
     )
+    bids_sidecar_template: Dict[str, Any] = Field(
+        # Intentional literal default; a default factory does not work with the Prefect blocks UI.
+        default={
+            "Manufacturer": "Custom",
+            "ManufacturersModelName": "Custom",
+            "PixelSize": [0.23, 0.23],
+            "PixelSizeUnits": "um",
+            "BodyPart": "BRAIN",
+            "BodyPartDetails": "corpus callosum",
+            "SampleEnvironment": "ex vivo",
+            "SampleFixation": "4% paraformaldehyde, 2% glutaraldehyde",
+            "ImageAcquisitionProtocol": "swept-source psoct",
+            "TissueDeformationScaling": 100,
+            "ChunkTransformationMatrix": [[1, 0, 5], [0, 1, 3], [0, 0, 1]],
+            "ChunkTransformationMatrixAxis": ["X", "Y"],
+        },
+        description=(
+            "BIDS sidecar JSON written next to each archived raw/complex tile when the "
+            "bids-sidecars-enabled Prefect Variable is true. Keys are copied as-is, except "
+            "PixelSize/PixelSizeUnits (from acquisition.scan_resolution_3d, in um) and "
+            "ChunkTransformationMatrix/ChunkTransformationMatrixAxis (the tile's nominal "
+            "position in its mosaic from acquisition order, in um), which are filled in."
+        ),
+    )
     complex_tile_name_format: str = Field(
         default=(
             "{project_name}_slice-{slice_id:04d}_acq-{acq}_tile-{tile_id:04d}"

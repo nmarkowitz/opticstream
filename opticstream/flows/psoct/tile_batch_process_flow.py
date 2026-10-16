@@ -40,6 +40,7 @@ from opticstream.state.state_guards import (
     should_skip_run,
 )
 from opticstream.utils.matlab_execution import run_matlab_batch_command_or_cli
+from opticstream.utils.bids_sidecar import batch_sidecars, bids_sidecars_enabled
 from opticstream.utils.matlab_settings import matlab_flow_enabled
 
 from psoct_toolbox.matlab_bridge import (
@@ -305,6 +306,12 @@ def process_tile_batch(
             archive_path=config.archive_path,
             complex_tile_name_format=config.complex_tile_name_format,
             complex_dir=complex_dir,
+            sidecars=(
+                batch_sidecars(
+                    config, mosaic_context, [ref.tile_number for ref in file_reference_list]
+                )
+                if bids_sidecars_enabled() else None
+            ),
         )
         emit_batch_complex_archived(batch_id, complex_archived)
     with OCT_STATE_SERVICE.open_batch(batch_ident=batch_id) as batch_state:
