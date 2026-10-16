@@ -2,7 +2,8 @@
 
 Edit the existing PSOCTScanConfig block's `acquisition` section after registering
 the updated block schema. Restart the watcher after saving the block.
-Omitting `filename_pattern` (or setting it to null) preserves legacy parsing.
+The default `filename_pattern` is `spectral_{image}.nii` (see below). Setting it to
+null selects legacy `mosaic_<M>_image_<N>_*` parsing.
 
 ```json
 {
@@ -34,7 +35,7 @@ with overlapping slice/tile IDs in the same watched directory.
 ## Scanner names without slice or acquisition
 
 If the scanner only numbers its output (`spectral_0001.nii`, `spectral_0002.nii`,
-...), set `"filename_pattern": "spectral_{image}.nii"`. The numbers are then one
+...), keep the default `"filename_pattern": "spectral_{image}.nii"`. The numbers are then one
 continuous sequence across mosaics and slices. A new project starts at slice 1
 mosaic 1, so no options are needed:
 
@@ -87,6 +88,27 @@ add `--start-image` to redo that mosaic once more.
 position by its `acquisition_mosaic_map` label instead; you never need both.
 `--slice-offset` still shifts the resulting slice numbers.
 
+### Deleted spectral files and reused numbers
+
+The acquisition software never reuses a `spectral_####` number in a dataset folder:
+it continues from the highest number on disk or in its `filenames.csv`, so spectral
+files of finished slices can be deleted to free space. If a file is nevertheless
+written after its batch was recorded in project state (the scanner reused the
+number), the watcher does not skip it silently: it logs an error, posts it to
+Slack, and leaves it unprocessed. Use `--force-resend` only when those files really
+are a redo of that batch.
+
+### filenames.csv
+
+The acquisition software writes `filenames.csv` in its dataset folder, one row per
+tile: `rawname,descname,number,slice,acq,tile,datetime,json`. `descname` is the
+descriptive name from the acquisition's File Name Template (for example
+`sub-I58_slab-01_acq-normal0deg_tile-00001_slice-0001_OCT.nii`); no file with that
+name is written. The watcher still places tiles by number alone. It only compares
+each row with that placement and warns about rows that disagree, which happens when
+Tiles in Tiling 1/2 differ from the grid sizes or the two programs start at
+different slices. Keep this file when deleting spectral files.
+
 A batch number beyond a mosaic's `grid_size_x` is never dispatched (it is logged
 and ignored), whatever the naming.
 
@@ -98,8 +120,11 @@ No `_spectral.nii` suffix is required. For example, use
 `s{slice}_tile{image}_{acq}.nii` with
 `filename_default_modality: "spectral"`. Or keep `{modality}{extension}` and
 set `filename_modality_map` to `{"rawscan": "spectral"}` for `_rawscan.nii`.
-The default map accepts spectral, complex, processed, aip, mip, ori, ret, surf,
-and dbi. Unknown acquisition/modality labels are ignored. Duplicate files for
+The default map is `{"spectral": "spectral", "processed_aip": "aip",
+"processed_mip": "mip", "processed_orientation": "ori", "processed_retardance":
+"ret", "processed_surface_finding": "surf"}`, matching OCTAcquisition's outputs.
+Add labels such as `"complex": "complex"` or `"processed": "processed"` for
+complex input. Unknown acquisition/modality labels are ignored. Duplicate files for
 the same tile and modality cause an error rather than silently replacing data.
 
 Batches contain only the processing input for `tile_saving_type` (`spectral` for

@@ -350,7 +350,7 @@ def stitch_volume_flow(
     volume_futures = {}
     volume_outputs = {}
     slice_id = mosaic_ident.slice_id
-    acquisition_label = ctx.acquisition_label
+    acquisition_label = ctx.acq_for_filenames
 
     if dandiset_path:
         output_dir = get_dandi_slice_path(dandiset_path, slice_id)

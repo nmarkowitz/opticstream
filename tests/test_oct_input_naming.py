@@ -64,9 +64,9 @@ class InputNamingTests(unittest.TestCase):
         acq = self.acquisition(filename_pattern="s{slice}_i{image}_{acq}.nii")
         self.assertEqual(parse_input_name("s1_i2_normal0deg.nii", acq, 2).modality, "spectral")
 
-    def test_validation_and_legacy_default(self):
-        self.assertIsNone(self.acquisition().filename_pattern)
-        self.assertEqual(self.acquisition(filename_pattern="spectral_{image}.nii").filename_pattern, "spectral_{image}.nii")
+    def test_validation_and_default(self):
+        self.assertEqual(self.acquisition().filename_pattern, "spectral_{image}.nii")
+        self.assertIsNone(self.acquisition(filename_pattern=None).filename_pattern)
         for pattern in ("{slice}_{acq}.nii", "{slice}_{image}_{acq}_{unknown}", "{slice}_{image}_{image}_{acq}"):
             with self.assertRaises(ValueError):
                 self.acquisition(filename_pattern=pattern)

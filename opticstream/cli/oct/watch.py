@@ -30,6 +30,7 @@ from opticstream.utils.filename_utils import (
     extract_processed_index_from_filename,
     extract_spectral_index_from_filename,
 )
+from opticstream.utils.acquisition_csv import AcquisitionCsvChecker
 from opticstream.utils.acquisition_sequence import AcquisitionSequence, start_sequence
 from opticstream.utils.oct_input_naming import compile_pattern, pattern_names_mosaic
 from opticstream.utils.polling_watcher import PollingStableWatcher
@@ -106,6 +107,16 @@ def _is_readable_file(path: Path) -> bool:
 
 def _all_files_readable(files: tuple[Path, ...]) -> bool:
     return all(_is_readable_file(p) for p in files)
+
+
+def _newest_mtime(files: tuple[Path, ...]) -> float | None:
+    times = []
+    for p in files:
+        try:
+            times.append(p.stat().st_mtime)
+        except OSError:
+            continue
+    return max(times, default=None)
 
 
 def _batch_fingerprint(
@@ -219,7 +230,16 @@ class OCTWatcherService:
         self.fixed_mosaic_slot = fixed_mosaic_slot
         # Continuous numbering: image numbers alone place tiles (see AcquisitionSequence).
         self.sequence = sequence
+        # filenames.csv only cross-checks continuous numbering; it never places tiles.
+        self.csv_checker = (
+            AcquisitionCsvChecker(
+                folder_path, sequence, scan_config.acquisition.acquisition_mosaic_map
+            )
+            if sequence is not None
+            else None
+        )
         self._warned_unplaced: set[str] = set()
+        self._reported_reuse: set[tuple[Any, float]] = set()
         self._warned_extra_batches: set[tuple[int, int]] = set()
         self.folder_path = folder_path
         self.project_base_path = project_base_path
@@ -270,6 +290,8 @@ class OCTWatcherService:
             return []
 
         logger.debug("Scanning folder: %s", self.folder_path)
+        if self.csv_checker is not None:
+            self.csv_checker.check()
 
         if self.scan_config.mosaics_per_slice == 3 and not getattr(self.scan_config.acquisition, "filename_pattern", None):
             candidates = self._discover_three_mosaic_candidates()
@@ -661,6 +683,10 @@ class OCTWatcherService:
 
         existing = OCT_STATE_SERVICE.peek_batch(batch_ident=batch_ident)
         if existing is not None and not self.force_resend:
+            newest = _newest_mtime(candidate.files)
+            if newest is not None and newest > existing.created_at.timestamp():
+                self._report_reused_numbers(candidate, batch_ident, newest)
+                return 0
             logger.debug("[SKIP] batch state exists for %s: state=%r", batch_ident, existing)
             logger.info("[SKIP] batch state exists for %s", batch_ident)
             return 0
@@ -669,6 +695,33 @@ class OCTWatcherService:
             return self._process_direct(candidate, batch_ident)
 
         return self._process_event(candidate, batch_ident)
+
+    def _report_reused_numbers(
+        self, candidate: OCTBatchCandidate, batch_ident: Any, newest: float
+    ) -> None:
+        """Files written after their batch was recorded: the scanner reused numbers."""
+        key = (batch_ident, newest)
+        if key in self._reported_reuse:
+            return
+        self._reported_reuse.add(key)
+        names = ", ".join(p.name for p in candidate.files[:3])
+        if len(candidate.files) > 3:
+            names += f", ... ({len(candidate.files)} files)"
+        message = (
+            f"OCT project {self.project_name}: {names} were written after slice "
+            f"{candidate.logical_slice_id} mosaic {candidate.logical_mosaic_id} batch "
+            f"{candidate.logical_batch} was already recorded, so the scanner reused "
+            "their numbers. They were NOT processed. Check that the acquisition software "
+            "continues numbering after deleted spectral files; rerun with --force-resend "
+            "only if these files really are a redo of that batch."
+        )
+        logger.error("%s", message)
+        try:
+            from opticstream.tasks.slack_notification import send_slack_message_webhook
+
+            send_slack_message_webhook(message, subject="OCT watcher: reused file numbers")
+        except Exception:
+            logger.debug("Slack notification for reused numbers failed", exc_info=True)
 
     def _process_direct(self, candidate: OCTBatchCandidate, batch_ident: Any) -> int:
         logger.info(

@@ -15,10 +15,23 @@ from opticstream.cli.oct.watch_enface import EnfacePreviewWatcher
 from opticstream.state.oct_project_state import OCTMosaicId
 
 
+# Short labels (aip_0001.nii) keep these fixtures readable; the default map uses processed_*.
+SHORT_LABELS = {m: m for m in ("spectral", "aip", "mip", "ori", "ret", "surf")}
+
+
 def config(root, pattern="{modality}_{image}.nii"):
     return SimpleNamespace(project_base_path=Path(root) / "out", mosaics_per_slice=2,
         acquisition=PSOCTAcquisitionParams(grid_size_y=2, grid_size_x_normal=2,
-            grid_size_x_tilted=3, tile_overlap=0, filename_pattern=pattern))
+            grid_size_x_tilted=3, tile_overlap=0, filename_pattern=pattern,
+            filename_modality_map=dict(SHORT_LABELS)))
+
+
+def test_default_modality_map_matches_acquisition_outputs():
+    params = PSOCTAcquisitionParams(grid_size_x_normal=1, grid_size_x_tilted=1, grid_size_y=1)
+    assert params.filename_modality_map == {
+        "spectral": "spectral", "processed_aip": "aip", "processed_mip": "mip",
+        "processed_orientation": "ori", "processed_retardance": "ret",
+        "processed_surface_finding": "surf"}
 
 
 class PreviewTests(unittest.TestCase):

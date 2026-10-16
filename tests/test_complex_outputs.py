@@ -160,7 +160,8 @@ class RawArchiveFlowTests(unittest.TestCase):
             kwargs = archive.call_args.kwargs
             self.assertEqual(kwargs["batch_id"], batch)
             self.assertEqual(kwargs["archive_path"], cfg.archive_path)
-            self.assertEqual(kwargs["acquisition_label"], "normal")
+            # Archive names use the block's acquisition_mosaic_map label for slot 1.
+            self.assertEqual(kwargs["acquisition_label"], "normal0deg")
             self.assertTrue(kwargs["force_rerun"])
 
     def test_no_archive_path_is_a_no_op(self):

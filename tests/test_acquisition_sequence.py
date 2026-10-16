@@ -24,7 +24,9 @@ def config(root="/tmp", normal=3, tilted=2, rows=2, pattern="spectral_{image}.ni
             grid_size_x_normal=normal, grid_size_x_tilted=tilted, grid_size_y=rows,
             grid_size_y_tilted=rows_tilted,
             tile_overlap=0, filename_pattern=pattern,
-            acquisition_mosaic_map={"normal0deg": 1, "tilted15deg": 2}),
+            acquisition_mosaic_map={"normal0deg": 1, "tilted15deg": 2},
+            # Short labels (img_1_aip.nii); the default map uses processed_* labels.
+            filename_modality_map={m: m for m in ("spectral", "aip", "mip", "ori", "ret", "surf")}),
     )
 
 
@@ -297,3 +299,25 @@ class SequencePreviewTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FilenameAcqLabelTests(unittest.TestCase):
+    def test_filename_label_comes_from_acquisition_mosaic_map(self):
+        mapping = {"normal0deg": 1, "tilted15deg": 2}
+        normal = mosaic_context_from_ids(slice_id=3, mosaic_id=5, mosaics_per_slice=2,
+                                         acquisition_mosaic_map=mapping)
+        tilted = mosaic_context_from_ids(slice_id=3, mosaic_id=6, mosaics_per_slice=2,
+                                         acquisition_mosaic_map=mapping)
+        self.assertEqual((normal.acq_for_filenames, tilted.acq_for_filenames),
+                         ("normal0deg", "tilted15deg"))
+        # The fixed layout label still selects templates and config buckets.
+        self.assertEqual(tilted.acquisition_label, "tilted")
+        self.assertEqual(tilted.template_name, "tile_info_tilted.j2")
+
+    def test_filename_label_falls_back_without_a_unique_label(self):
+        no_map = mosaic_context_from_ids(slice_id=1, mosaic_id=1, mosaics_per_slice=2)
+        ambiguous = mosaic_context_from_ids(
+            slice_id=1, mosaic_id=1, mosaics_per_slice=2,
+            acquisition_mosaic_map={"normal0deg": 1, "normal5deg": 1, "tilted15deg": 2})
+        self.assertEqual(no_map.acq_for_filenames, "normal")
+        self.assertEqual(ambiguous.acq_for_filenames, "normal")

@@ -29,6 +29,12 @@ def _signal_handler(signum: int, frame: object) -> None:
     _shutdown_requested = True
 
 
+def request_shutdown() -> None:
+    """Stop a running watcher after its current iteration (callable from any thread)."""
+    global _shutdown_requested
+    _shutdown_requested = True
+
+
 class PollingStableWatcher(Generic[T, K]):
     """
     Polling-only watcher with stability gating.

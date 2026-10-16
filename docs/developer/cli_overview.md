@@ -35,6 +35,8 @@ is exposed as `opticstream` (with alias `ops`).
 - `opticstream oct create-lock PROJECT_NAME`
 - `opticstream oct update-block`
 - `opticstream oct watch PROJECT_NAME FOLDER_PATH [MOSAIC_RANGES] [--slice-offset ... --stability-seconds ... --poll-interval ... --direct/--no-direct --refresh ... --force-resend --min-complex-file-size-bytes ... --verbose]`
+- `opticstream oct run PROJECT_NAME FOLDER_PATH [watch options ... --deployment-name ... --concurrency-limit ... --exclude ...]`
+- `opticstream oct progress PROJECT_NAME`
 - `opticstream oct deploy [--project-name ... --deployment-name ... --work-pool-name ...]`
 - `opticstream oct serve register [--project-name ... --deployment-name ...]`
 - `opticstream oct serve all PROJECT_NAME [--deployment-name ... --exclude ...]`

@@ -170,10 +170,11 @@ def setup(
         Acquisition label -> mosaic slot, e.g. ``normal=1,tilted=2`` or
         ``"{normal: 1, tilted: 2}"``.
     filename_pattern
-        Input filename template; unset keeps legacy ``mosaic_<M>_image_<N>_*``
-        naming. Requires ``{image}``; optional ``{slice}``, ``{acq}``,
-        ``{subject}``, ``{modality}``, ``{extension}``. Quote it in the shell,
-        e.g. ``'spectral_{image}.nii'``.
+        Input filename template; unset uses ``spectral_{image}.nii``, one
+        continuous numbering across mosaics and slices. Requires ``{image}``;
+        optional ``{slice}``, ``{acq}``, ``{subject}``, ``{modality}``,
+        ``{extension}``. Quote it in the shell, e.g.
+        ``'sub-{subject}_slice-{slice}_tile-{image}_acq-{acq}_{modality}.nii'``.
     """
     register_block_type()
     ensure_lock(project_name)

@@ -57,9 +57,10 @@ class PSOCTAcquisitionParams(BaseModel):
 
     model_config = ConfigDict(extra="forbid", validate_assignment=True)
     filename_pattern: Optional[str] = Field(
-        default=None,
+        default="spectral_{image}.nii",
         description=(
-            "Optional full input filename template; null preserves legacy naming. "
+            "Full input filename template; the default spectral_{image}.nii numbers tiles "
+            "continuously across mosaics and slices; null selects legacy mosaic_<M>_image_<N> naming. "
             "Example: sub-{subject}_sample-slice{slice}_chunk-{image}_acq-{acq}_{modality}{extension}. "
             "slice037/chunk-0041/acq-normal0deg means slice 37, image 41, and the mosaic slot mapped from normal0deg. "
             "Required placeholder: {image}; optional: {slice}, {acq} (acquisition label), {subject}, {modality}, {extension}. "
@@ -77,8 +78,15 @@ class PSOCTAcquisitionParams(BaseModel):
         default="spectral", description="Modality label when filename_pattern omits {modality}, including patterns with a literal suffix.",
     )
     filename_modality_map: Dict[str, Literal["spectral", "complex", "processed", "aip", "mip", "ori", "ret", "surf", "dbi"]] = Field(
-        default_factory=lambda: {key: key for key in ("spectral", "complex", "processed", "aip", "mip", "ori", "ret", "surf", "dbi")},
-        description="Map filename modality labels to processing types; e.g. rawscan: spectral, processed_aip: aip. Unknown labels are ignored. No fixed _spectral.nii suffix is required. Acquisition enface previews read the files mapped to aip, mip, ori and ret (filename_pattern needs {modality}).",
+        default_factory=lambda: {
+            "spectral": "spectral",
+            "processed_aip": "aip",
+            "processed_mip": "mip",
+            "processed_orientation": "ori",
+            "processed_retardance": "ret",
+            "processed_surface_finding": "surf",
+        },
+        description="Map filename modality labels to processing types; e.g. rawscan: spectral, processed_aip: aip. The default matches OCTAcquisition's spectral and processed_* enface outputs; add complex/processed labels for complex input. Unknown labels are ignored. No fixed _spectral.nii suffix is required. Acquisition enface previews read the files mapped to aip, mip, ori and ret (filename_pattern needs {modality}).",
     )
     orientation_units: Literal["degrees", "radians"] = Field(
         default="degrees",
@@ -419,7 +427,7 @@ class PSOCTScanConfigModel(BaseModel):
     )
     archive_tile_name_format: str = Field(
         default=(
-            "{project_name}_slice-{slice_id:04d}_tile-{tile_id:04d}_acq-{acq}_OCT.nii.gz"
+            "{project_name}_slice-{slice_id:04d}_acq-{acq}_tile-{tile_id:04d}_OCT.nii.gz"
         ),
         description=(
             "Filename template for archived tile outputs "
@@ -428,7 +436,7 @@ class PSOCTScanConfigModel(BaseModel):
     )
     complex_tile_name_format: str = Field(
         default=(
-            "{project_name}_slice-{slice_id:04d}_tile-{tile_id:04d}_acq-{acq}"
+            "{project_name}_slice-{slice_id:04d}_acq-{acq}_tile-{tile_id:04d}"
             "_desc-complex_OCT.nii.gz"
         ),
         description=(

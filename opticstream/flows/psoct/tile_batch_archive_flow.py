@@ -193,6 +193,7 @@ def archive_tile_batch_flow(
         slice_id=batch_id.slice_id,
         mosaic_id=batch_id.mosaic_id,
         mosaics_per_slice=config.mosaics_per_slice,
+        acquisition_mosaic_map=config.acquisition.acquisition_mosaic_map,
     )
     file_reference_list = build_tile_file_reference_list(
         file_list,
@@ -203,7 +204,7 @@ def archive_tile_batch_flow(
     archive_tile_batch(
         batch_id=batch_id,
         file_reference_list=list(file_reference_list.values()),
-        acquisition_label=mosaic_context.acquisition_label,
+        acquisition_label=mosaic_context.acq_for_filenames,
         archive_path=config.archive_path,
         archive_tile_name_format=config.archive_tile_name_format,
         force_rerun=force_rerun,

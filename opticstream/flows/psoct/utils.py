@@ -322,7 +322,9 @@ class MosaicContext(BaseModel):
     """
     Resolved per-mosaic runtime context.
 
-    - ``acquisition_label``: naming / template selection.
+    - ``acquisition_label``: fixed layout label (normal/tilted/...); selects templates.
+    - ``filename_acq``: the project's acquisition label for this slot (a key of
+      ``acquisition_mosaic_map``, e.g. ``normal0deg``), used for output filenames.
     - ``config_illumination``: config bucket for illumination-dependent fields.
     """
 
@@ -333,6 +335,13 @@ class MosaicContext(BaseModel):
     acquisition_label: str
     config_illumination: str
     base_mosaic_id: int
+    filename_acq: str | None = None
+
+    @computed_field
+    @property
+    def acq_for_filenames(self) -> str:
+        """The ``{acq}`` value for output filenames; falls back to the layout label."""
+        return self.filename_acq or self.acquisition_label
 
     @computed_field
     @property
@@ -390,18 +399,27 @@ def mosaic_context_from_ids(
     slice_id: int,
     mosaic_id: int,
     mosaics_per_slice: int,
+    acquisition_mosaic_map: Mapping[str, int] | None = None,
 ) -> MosaicContext:
-    """Build MosaicContext from resolved ids and layout size."""
+    """Build MosaicContext from resolved ids and layout size.
+
+    ``acquisition_mosaic_map`` (the scan config's label -> slot map) supplies the
+    filename label for this slot when exactly one label maps to it.
+    """
     pos_in_slice = mosaic_position_in_slice(mosaic_id, mosaics_per_slice)
     acquisition_label, config_illumination, base_mosaic_id = (
         acquisition_info_for_position(mosaics_per_slice, pos_in_slice)
     )
+    labels = [
+        label for label, slot in (acquisition_mosaic_map or {}).items() if slot == pos_in_slice
+    ]
     return MosaicContext(
         slice_id=slice_id,
         mosaic_id=mosaic_id,
         acquisition_label=acquisition_label,
         config_illumination=config_illumination,
         base_mosaic_id=base_mosaic_id,
+        filename_acq=labels[0] if len(labels) == 1 else None,
     )
 
 
@@ -434,4 +452,5 @@ def mosaic_context_from_ident(
         slice_id=mosaic_ident.slice_id,
         mosaic_id=mosaic_ident.mosaic_id,
         mosaics_per_slice=config.mosaics_per_slice,
+        acquisition_mosaic_map=config.acquisition.acquisition_mosaic_map,
     )

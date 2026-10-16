@@ -46,6 +46,8 @@ Valid `FLOW_NAME` values for `opticstream deploy` are:
 | `opticstream oct create-lock PROJECT_NAME` | Ensure project-scoped OCT state lock exists. |
 | `opticstream oct update-block [PROJECT...]` | Register the current `PSOCTScanConfig` schema and re-save saved blocks (all, or the named projects) onto it so new fields appear in the Prefect UI. |
 | `opticstream oct watch PROJECT_NAME FOLDER_PATH [MOSAIC_RANGES] ...` | Watch spectral data and dispatch batch processing (direct or event mode). |
+| `opticstream oct run PROJECT_NAME FOLDER_PATH ...` | Run `oct serve all` (child process) and `oct watch` together; needs the Prefect server already up. |
+| `opticstream oct progress PROJECT_NAME` | One row per slice with `<label>_archive`, `<label>_upload` and `<label>_process` columns per mosaic label (e.g. `normal0deg_upload`): batches archived/uploaded (`n/N` or `done`), and processing (`n/N batches`, `stitching`, `done`). |
 | `opticstream oct deploy ...` | Create Prefect deployments from in-repo flow sources. |
 | `opticstream oct serve register ...` | Serve registration/dependent OCT flows for local execution. |
 | `opticstream oct serve all PROJECT_NAME ...` | Serve the full OCT deployment set. |

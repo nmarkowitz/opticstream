@@ -163,7 +163,7 @@ def symlink_enface_to_dandi(
             target_filename = mosaic_enface_format.format(
                 project_name=mosaic_ident.project_name,
                 slice_id=mosaic_ident.slice_id,
-                acq=ctx.acquisition_label,
+                acq=ctx.acq_for_filenames,
                 modality=modality,
             )
         except KeyError as e:

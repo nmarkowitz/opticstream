@@ -252,6 +252,7 @@ def process_tile_batch(
         slice_id=batch_id.slice_id,
         mosaic_id=batch_id.mosaic_id,
         mosaics_per_slice=config.mosaics_per_slice,
+        acquisition_mosaic_map=config.acquisition.acquisition_mosaic_map,
     )
 
     file_reference_list = build_tile_file_reference_list(
@@ -300,7 +301,7 @@ def process_tile_batch(
         complex_archived = archive_complex_tiles(
             batch_id=batch_id,
             file_reference_list=file_reference_list,
-            acquisition_label=mosaic_context.acquisition_label,
+            acquisition_label=mosaic_context.acq_for_filenames,
             archive_path=config.archive_path,
             complex_tile_name_format=config.complex_tile_name_format,
             complex_dir=complex_dir,

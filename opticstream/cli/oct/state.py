@@ -19,6 +19,96 @@ from opticstream.state.oct_project_state import (
 oct_state_cli = oct_cli.command(App(name="state"))
 
 
+def _mosaic_status(mosaic, *, expected_batches: int, needs_volume: bool) -> str:
+    """'done' once stitched, else batches finished out of expected, or '-'."""
+    if mosaic is None or not mosaic.batches:
+        return "-"
+    if mosaic.enface_stitched and (mosaic.volume_stitched or not needs_volume):
+        return "done"
+    finished = sum(
+        1 for batch_id in range(1, expected_batches + 1)
+        if batch_id in mosaic.batches and mosaic.batches[batch_id].finished
+    )
+    if finished >= expected_batches:
+        return "stitching"
+    return f"{finished}/{expected_batches} batches"
+
+
+def _batch_flag_status(mosaic, flag: str, *, expected_batches: int) -> str:
+    """'done' when every expected batch has ``flag`` set, else 'n/N', or '-'."""
+    if mosaic is None or not mosaic.batches:
+        return "-"
+    count = sum(
+        1 for batch_id in range(1, expected_batches + 1)
+        if batch_id in mosaic.batches and getattr(mosaic.batches[batch_id], flag)
+    )
+    return "done" if count >= expected_batches else f"{count}/{expected_batches}"
+
+
+# Per-mosaic column suffixes, in display order.
+PROGRESS_COLUMNS = ("archive", "upload", "process")
+
+
+def format_progress(project_view, scan_config) -> str:
+    """One row per slice; archive, upload and process columns per mosaic label."""
+    from opticstream.flows.psoct.utils import mosaic_context_from_ids
+
+    mps = scan_config.mosaics_per_slice
+    labels = {slot: label for label, slot in scan_config.acquisition.acquisition_mosaic_map.items()}
+    headers = ["slice"] + [
+        f"{labels.get(slot, f'mosaic{slot}')}_{column}"
+        for slot in range(1, mps + 1)
+        for column in PROGRESS_COLUMNS
+    ]
+    needs_volume = scan_config.processing.save_volume_outputs
+    rows = []
+    for slice_id in sorted(project_view.slices):
+        slice_view = project_view.slices[slice_id]
+        row = [str(slice_id)]
+        for slot in range(1, mps + 1):
+            mosaic_id = (slice_id - 1) * mps + slot
+            context = mosaic_context_from_ids(
+                slice_id=slice_id, mosaic_id=mosaic_id, mosaics_per_slice=mps
+            )
+            mosaic = slice_view.mosaics.get(mosaic_id)
+            expected = context.grid_size_x(scan_config)
+            row += [
+                _batch_flag_status(mosaic, "archived", expected_batches=expected),
+                _batch_flag_status(mosaic, "uploaded", expected_batches=expected),
+                _mosaic_status(mosaic, expected_batches=expected, needs_volume=needs_volume),
+            ]
+        rows.append(row)
+    if not rows:
+        return "No slices recorded yet."
+    widths = [max(len(r[i]) for r in [headers, *rows]) for i in range(len(headers))]
+    return "\n".join(
+        "  ".join(cell.ljust(width) for cell, width in zip(r, widths)).rstrip()
+        for r in [headers, *rows]
+    )
+
+
+@oct_cli.command
+def progress(project_name: str) -> None:
+    """
+    Show archive, upload and processing progress per slice and mosaic.
+
+    Each mosaic label (e.g. normal0deg) gets three columns:
+    - <label>_archive: batches archived, "done" when all are.
+    - <label>_upload: batches uploaded, "done" when all are.
+    - <label>_process: "done" once the enface (and volume, when
+      processing.save_volume_outputs is on) is stitched, "stitching" when all
+      batches are processed, otherwise batches processed out of the mosaic's batches.
+    "-" means nothing has arrived for that mosaic yet.
+
+    Example: opticstream oct progress myproject
+    """
+    from opticstream.config.psoct_scan_config import get_psoct_scan_config
+
+    scan_config = get_psoct_scan_config(project_name)
+    view = OCT_STATE_SERVICE.read_project_by_parts(project_name=project_name)
+    print(format_progress(view, scan_config))
+
+
 @oct_state_cli.command
 def show(
     project_name: str,
