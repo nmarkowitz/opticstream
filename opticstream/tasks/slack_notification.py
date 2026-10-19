@@ -15,6 +15,20 @@ from opticstream.config.constants import (
     SLACK_WEBHOOK_BLOCK_NAME,
 )
 
+# Readable names for enface modality keys in Slack messages.
+ENFACE_MODALITY_NAMES = {
+    "aip": "aip",
+    "mip": "mip",
+    "ori": "orientation",
+    "ret": "retardance",
+    "surf": "surface finding",
+}
+
+
+def enface_order_line(modalities) -> str:
+    """Message line giving the order of uploaded enface images, e.g. "Order: aip, mip, orientation"."""
+    return "Order: " + ", ".join(ENFACE_MODALITY_NAMES.get(m, m) for m in modalities)
+
 
 @task(retries=2, retry_delay_seconds=5)
 def send_slack_message(

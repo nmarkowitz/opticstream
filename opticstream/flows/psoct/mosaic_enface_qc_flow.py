@@ -18,6 +18,7 @@ from opticstream.events.utils import get_event_trigger
 from opticstream.flows.psoct.utils import mosaic_ident_from_payload
 from opticstream.state.oct_project_state import OCTMosaicId
 from opticstream.tasks.slack_notification import (
+    enface_order_line,
     send_slack_message,
     upload_multiple_files_to_slack,
 )
@@ -134,7 +135,9 @@ def mosaic_enface_qc_slack_upload_flow(
 
     filepaths = [str(p) for p in modality_to_jpeg.values()]
     titles = [f"Mosaic {mosaic_id} - {m.upper()}" for m in modality_to_jpeg.keys()]
-    initial_comment = f"Enface QC previews for mosaic {mosaic_id}"
+    initial_comment = (
+        f"Enface QC previews for mosaic {mosaic_id}\n{enface_order_line(modality_to_jpeg)}"
+    )
 
     results: Dict[str, bool] = {m: False for m in expected_modalities}
     try:

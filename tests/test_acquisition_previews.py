@@ -220,9 +220,12 @@ class PreviewTests(unittest.TestCase):
             upload.side_effect = lambda **kw: {p: not Path(p).stem.endswith("_ret") for p in kw["filepaths"]}
             with self.assertRaises(RuntimeError):
                 preview.run_preview(self.cfg, self.ident, self.root, "normal", 1)
+            self.assertTrue(upload.call_args.kwargs["initial_comment"].endswith(
+                "\nOrder: aip, mip, orientation, retardance, surface finding"))
             upload.side_effect = lambda **kw: {p: True for p in kw["filepaths"]}
             preview.run_preview(self.cfg, self.ident, self.root, "normal", 1)
             self.assertEqual(len(upload.call_args.kwargs["filepaths"]), 1)
+            self.assertTrue(upload.call_args.kwargs["initial_comment"].endswith("\nOrder: retardance"))
             self.assertEqual(stitched.call_count, len(preview.MODALITIES))
 
     @patch.object(preview, "slack_notifications_enabled", return_value=False)

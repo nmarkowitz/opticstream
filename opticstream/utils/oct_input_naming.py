@@ -6,6 +6,8 @@ from dataclasses import dataclass
 
 # Matched after a pattern that names no extension, e.g. "spectral_{image}_{modality}".
 IMPLICIT_EXTENSIONS = (".nii.gz", ".nii", ".mat", ".raw")
+# A {modality} right after one of these may be left out together with it.
+OPTIONAL_MODALITY_SEPARATORS = ("_", "-")
 
 
 def _names_extension(literal):
@@ -20,6 +22,11 @@ def compile_pattern(pattern):
     Without {extension} and without a literal extension at the end (e.g.
     ``sub-{subject}_tile-{image}_{modality}``), the name may end in any of
     IMPLICIT_EXTENSIONS, captured as the ``extension`` group.
+
+    A {modality} directly after ``_`` or ``-`` is optional together with that
+    separator, so ``spectral_{image}_{modality}.nii`` matches both
+    ``spectral_0001.nii`` (modality None, read as filename_default_modality) and
+    ``spectral_0001_processed_aip.nii``.
     """
     fields = set()
     parts = []
@@ -36,6 +43,11 @@ def compile_pattern(pattern):
             raise ValueError("Filename placeholders must be unique and have no format specifiers.")
         fields.add(field)
         value = r"[0-9]+" if field in {"slice", "image"} else (r"\.[A-Za-z0-9.]+" if field == "extension" else r"[^/\\]+?")
+        if field == "modality" and literal[-1:] in OPTIONAL_MODALITY_SEPARATORS:
+            # e.g. "_{modality}" -> "(?:_(?P<modality>...))?"
+            parts[-1] = re.escape(literal[:-1])
+            parts.append(f"(?:{re.escape(literal[-1])}(?P<modality>{value}))?")
+            continue
         parts.append(f"(?P<{field}>{value})")
     # {slice} and {acq} may instead be supplied by the watcher
     # (ops oct watch --slice/--acquisition/--mosaic), e.g. "spectral_{image}.nii".
@@ -80,7 +92,7 @@ def parse_input_name(name, acquisition, mosaics_per_slice, *, slice_id=None, mos
         if image < 1:
             raise ValueError("Filename image numbers must be positive.")
         modality = acquisition.filename_modality_map.get(
-            values.get("modality", acquisition.filename_default_modality)
+            values.get("modality") or acquisition.filename_default_modality
         )
         if modality is None:
             return None
@@ -103,7 +115,7 @@ def parse_input_name(name, acquisition, mosaics_per_slice, *, slice_id=None, mos
     image = int(values["image"])
     if (file_slice is not None and file_slice < 1) or image < 1:
         raise ValueError("Filename slice and image numbers must be positive.")
-    label = values.get("modality", acquisition.filename_default_modality)
+    label = values.get("modality") or acquisition.filename_default_modality
     modality = acquisition.filename_modality_map.get(label)
     if modality is None:
         return None

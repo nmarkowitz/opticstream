@@ -57,7 +57,7 @@ class PSOCTAcquisitionParams(BaseModel):
 
     model_config = ConfigDict(extra="forbid", validate_assignment=True)
     filename_pattern: Optional[str] = Field(
-        default="spectral_{image}.nii",
+        default="spectral_{image}_{modality}.nii",
         description=(
             "Full input filename template; the default spectral_{image}.nii numbers tiles "
             "continuously across mosaics and slices; null selects legacy mosaic_<M>_image_<N> naming. "
@@ -84,7 +84,7 @@ class PSOCTAcquisitionParams(BaseModel):
             "processed_mip": "mip",
             "processed_orientation": "ori",
             "processed_retardance": "ret",
-            "processed_surface_finding": "surf",
+            "processed_surface_finding": "surf"
         },
         description="Map filename modality labels to processing types; e.g. rawscan: spectral, processed_aip: aip. The default matches OCTAcquisition's spectral and processed_* enface outputs; add complex/processed labels for complex input. Unknown labels are ignored. No fixed _spectral.nii suffix is required. Acquisition enface previews read the files mapped to aip, mip, ori and ret (filename_pattern needs {modality}).",
     )
@@ -169,6 +169,13 @@ class PSOCTAcquisitionParams(BaseModel):
         default=20.0,
         ge=0.0,
         description="Overlap between tiles in percentage (default: 20.0)",
+    )
+    mechanical_tilt_deg: float = Field(
+        default=0.0,
+        description=(
+            "Mechanical tilt of the sample, in degrees, for the second mosaic of each slice. "
+            "Logged in the BIDS sidecar's ImageAcquisitionProtocol for mosaic 2 tiles"
+        ),
     )
     scan_resolution_3d: List[float] = Field(
         (
@@ -366,7 +373,7 @@ class PSOCTScanConfigModel(BaseModel):
     )
 
     matlab_processing_enabled: bool = Field(
-        default=True,
+        default=False,
         description=(
             "Enable MATLAB-based tile-batch processing and slice registration for this block. "
             "When false, these flows skip before processing or updating processing "
@@ -391,7 +398,7 @@ class PSOCTScanConfigModel(BaseModel):
     )
 
     stitched_enface_slack_upload: bool = Field(
-        default=False,
+        default=True,
         description=(
             "Post the pipeline's stitched 2D enface mosaics (slice-NN/stitched/mosaic_NNN_*.jpg) "
             "to Slack. The JPEGs are always written; when false, only the acquisition "
@@ -412,7 +419,11 @@ class PSOCTScanConfigModel(BaseModel):
 
     dandiset_path: Path | None = Field(
         default=None,
-        description="Root path of the target DANDI dataset for upload, if not set, output will not be uploaded to DANDI",
+        description=(
+            "Root path of the target DANDI dataset for upload, if not set, output will not be uploaded to DANDI."
+            "Path must include a dandiset.yaml file, e.g. /path/to/dandiset/dandiset.yaml. "
+            "Can be the same path as the archive_path"
+        )
     )
     dandi_api_key: Secret | None = Field(
         default=None,
@@ -423,15 +434,18 @@ class PSOCTScanConfigModel(BaseModel):
     )
     archive_path: Path | None = Field(
         default=None,
-        description="Archive root path where raw tiles will be archived to, if not set, raw tiles will not be archived",
+        description=("Archive root path where raw tiles will be archived to, if not set, raw tiles will not be archived"
+                     "For BIDS compatibility, this should be structured as <archive_path>/rawdata/sub-<subject_id>/micr"),
     )
     archive_tile_name_format: str = Field(
         default=(
-            "{project_name}_slice-{slice_id:04d}_acq-{acq}_tile-{tile_id:04d}_OCT.nii.gz"
+            "{project_name}_sample-{slice_id:04d}_acq-{acq}_chunk-{tile_id:04d}_OCT.nii.gz"
         ),
         description=(
             "Filename template for archived tile outputs "
             "(supports placeholders: project_name, slice_id, tile_id, acq)"
+            "BIDS compliant naming: sub-<subject_id>_sample-slice<slice_id>_acq-<acq>_chunk-<tile_id>_OCT.nii.gz"
+            "If 'project_name' is not 'sub-<subject_id>', then replace 'project_name' with 'sub-<subject_id>' in the template for BIDS compliance"
         ),
     )
     bids_sidecar_template: Dict[str, Any] = Field(
@@ -439,28 +453,43 @@ class PSOCTScanConfigModel(BaseModel):
         default={
             "Manufacturer": "Custom",
             "ManufacturersModelName": "Custom",
-            "PixelSize": [0.23, 0.23],
-            "PixelSizeUnits": "um",
+            "StationName": "Human Swept-Source PSOCT System",
+            "InstitutionName": "Martinos Biomedical Imaging Center",
+            "SliceThickness": 0.5,
+            "PixelSize": [0.01, 0.01],
+            "PixelSizeUnits": "mm",
             "BodyPart": "BRAIN",
             "BodyPartDetails": "corpus callosum",
             "SampleEnvironment": "ex vivo",
+            "SampleEmbedding": "agarose",
             "SampleFixation": "4% paraformaldehyde, 2% glutaraldehyde",
-            "ImageAcquisitionProtocol": "swept-source psoct",
             "TissueDeformationScaling": 100,
-            "ChunkTransformationMatrix": [[1, 0, 5], [0, 1, 3], [0, 0, 1]],
+            "ChunkTransformationMatrix": [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
             "ChunkTransformationMatrixAxis": ["X", "Y"],
+            "ImageAcquisitionProtocol": [
+                "data was acquired using a 1310nm swept-source OCT system with polarization sensitivity;",
+                "acquisition was performed in a snake-by-columns pattern ordered up-right;",
+                "acquisition was performed with a {xstep}mm step size in X direction "
+                "and {ystep}mm step size in Y direction",
+            ],
+            "OtherAcquisitionParameters": "",
         },
         description=(
             "BIDS sidecar JSON written next to each archived raw/complex tile when the "
-            "bids-sidecars-enabled Prefect Variable is true. Keys are copied as-is, except "
-            "PixelSize/PixelSizeUnits (from acquisition.scan_resolution_3d, in um) and "
+            "bids-sidecars-enabled Prefect Variable is true. Keys are copied as-is, except: "
+            "PixelSize (acquisition.scan_resolution_3d x/y), PixelSizeUnits (always mm), "
+            "SliceThickness (acquisition.slice_thickness_um, in mm) and "
             "ChunkTransformationMatrix/ChunkTransformationMatrixAxis (the tile's nominal "
-            "position in its mosaic from acquisition order, in um), which are filled in."
+            "position in its mosaic from acquisition order, in mm), which are filled in. "
+            "Strings may use {xstep} and {ystep}, the nominal tile step in mm for the tile's "
+            "mosaic. A list ImageAcquisitionProtocol is joined into one string. "
+            "Fields to review per project: BodyPartDetails, SampleEmbedding, SampleFixation, "
+            "TissueDeformationScaling, OtherAcquisitionParameters."
         ),
     )
     complex_tile_name_format: str = Field(
         default=(
-            "{project_name}_slice-{slice_id:04d}_acq-{acq}_tile-{tile_id:04d}"
+            "{project_name}_sample-{slice_id:04d}_acq-{acq}_chunk-{tile_id:04d}"
             "_desc-complex_OCT.nii.gz"
         ),
         description=(

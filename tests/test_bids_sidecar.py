@@ -43,32 +43,68 @@ class TileSidecarTests(unittest.TestCase):
         sidecar = bids_sidecar.tile_sidecar(cfg, context(1), 1)
         self.assertEqual(sidecar["BodyPart"], "BRAIN")
         self.assertEqual(sidecar["SampleFixation"], "4% paraformaldehyde, 2% glutaraldehyde")
-        # scan_resolution_3d is 0.01 mm.
-        self.assertEqual(sidecar["PixelSize"], [10.0, 10.0])
-        self.assertEqual(sidecar["PixelSizeUnits"], "um")
+        # scan_resolution_3d is 0.01 mm; slice_thickness_um is 500.
+        self.assertEqual(sidecar["PixelSize"], [0.01, 0.01])
+        self.assertEqual(sidecar["PixelSizeUnits"], "mm")
+        self.assertEqual(sidecar["SliceThickness"], 0.5)
         self.assertEqual(sidecar["ChunkTransformationMatrixAxis"], ["X", "Y"])
         # The template itself is never modified.
-        self.assertEqual(cfg.bids_sidecar_template["PixelSize"], [0.23, 0.23])
+        self.assertEqual(cfg.bids_sidecar_template["PixelSize"], [0.01, 0.01])
+        self.assertIsInstance(cfg.bids_sidecar_template["ImageAcquisitionProtocol"], list)
+
+    def test_protocol_steps_filled_and_joined(self):
+        cfg = scan_config()
+        normal = bids_sidecar.tile_sidecar(cfg, context(1), 1)["ImageAcquisitionProtocol"]
+        tilted = bids_sidecar.tile_sidecar(cfg, context(2), 1)["ImageAcquisitionProtocol"]
+        self.assertIsInstance(normal, str)
+        self.assertIn("2.8mm step size in X direction and 2.8mm step size in Y", normal)
+        # Tilted tiles are 200 px wide: 200 x 0.8 x 0.01 mm.
+        self.assertIn("1.6mm step size in X direction and 2.8mm step size in Y", tilted)
+
+    def test_mechanical_tilt_line_only_for_second_mosaic(self):
+        cfg = scan_config()
+        cfg.acquisition.mechanical_tilt_deg = 12.5
+        line = "acquired at mechanical tilt of 12.5 degrees"
+        # Mosaics 1/2 are slice 1's first/second; mosaic 4 is slice 2's second.
+        for mosaic_id, expected in ((1, False), (2, True), (3, False), (4, True)):
+            ctx = mosaic_context_from_ids(slice_id=(mosaic_id + 1) // 2, mosaic_id=mosaic_id,
+                                          mosaics_per_slice=2)
+            protocol = bids_sidecar.tile_sidecar(cfg, ctx, 1)["ImageAcquisitionProtocol"]
+            self.assertEqual(protocol.endswith(line), expected, mosaic_id)
+
+    def test_mechanical_tilt_line_added_without_template_protocol(self):
+        cfg = scan_config()
+        cfg.bids_sidecar_template = {}
+        self.assertNotIn("ImageAcquisitionProtocol", bids_sidecar.tile_sidecar(cfg, context(1), 1))
+        self.assertEqual(bids_sidecar.tile_sidecar(cfg, context(2), 1)["ImageAcquisitionProtocol"],
+                         "acquired at mechanical tilt of 0 degrees")
+
+    def test_unknown_placeholders_are_left_as_is(self):
+        cfg = scan_config()
+        cfg.bids_sidecar_template = {"Note": "tilt {optical_tilt}, x {xstep}", "N": [1, "{ystep}"]}
+        sidecar = bids_sidecar.tile_sidecar(cfg, context(1), 1)
+        self.assertEqual(sidecar["Note"], "tilt {optical_tilt}, x 2.8")
+        self.assertEqual(sidecar["N"], [1, "2.8"])
 
     def test_matrix_follows_snake_up_right_order(self):
         cfg, ctx = scan_config(), context(1)
         matrix = {n: bids_sidecar.tile_sidecar(cfg, ctx, n)["ChunkTransformationMatrix"]
                   for n in range(1, 7)}
-        # 2 rows per column; one step is 350 px x 0.8 x 10 um = 2800 um.
+        # 2 rows per column; one step is 350 px x 0.8 x 0.01 mm = 2.8 mm.
         # Column 0 runs up (bottom row first), column 1 runs down, column 2 up again.
-        self.assertEqual(matrix[1], [[1, 0, 0.0], [0, 1, 2800.0], [0, 0, 1]])
+        self.assertEqual(matrix[1], [[1, 0, 0.0], [0, 1, 2.8], [0, 0, 1]])
         self.assertEqual(matrix[2], [[1, 0, 0.0], [0, 1, 0.0], [0, 0, 1]])
-        self.assertEqual(matrix[3], [[1, 0, 2800.0], [0, 1, 0.0], [0, 0, 1]])
-        self.assertEqual(matrix[4], [[1, 0, 2800.0], [0, 1, 2800.0], [0, 0, 1]])
-        self.assertEqual(matrix[5][0][2], 5600.0)
+        self.assertEqual(matrix[3], [[1, 0, 2.8], [0, 1, 0.0], [0, 0, 1]])
+        self.assertEqual(matrix[4], [[1, 0, 2.8], [0, 1, 2.8], [0, 0, 1]])
+        self.assertEqual(matrix[5][0][2], 5.6)
 
     def test_tilted_mosaic_uses_tilted_geometry(self):
         cfg = scan_config()
-        # Tilted: 3 rows per column, 200 px wide tiles -> x step 1600 um, y step 2800 um.
+        # Tilted: 3 rows per column, 200 px wide tiles -> x step 1.6 mm, y step 2.8 mm.
         matrix = bids_sidecar.tile_sidecar(cfg, context(2), 4)["ChunkTransformationMatrix"]
-        self.assertEqual(matrix, [[1, 0, 1600.0], [0, 1, 0.0], [0, 0, 1]])
+        self.assertEqual(matrix, [[1, 0, 1.6], [0, 1, 0.0], [0, 0, 1]])
         first = bids_sidecar.tile_sidecar(cfg, context(2), 1)["ChunkTransformationMatrix"]
-        self.assertEqual(first[1][2], 5600.0)
+        self.assertEqual(first[1][2], 5.6)
 
     def test_sidecar_path(self):
         self.assertEqual(bids_sidecar.sidecar_path("/a/x_tile-0003_OCT.nii.gz"),
@@ -121,7 +157,7 @@ class ArchiveIntegrationTests(unittest.TestCase):
                                      "t-0001_desc-complex_OCT.json",
                                      "t-0002_desc-complex_OCT.json"])
             content = json.loads(Path(archived[2]).read_text(encoding="utf-8"))
-            self.assertEqual(content["ChunkTransformationMatrix"][1][2], 2800.0)
+            self.assertEqual(content["ChunkTransformationMatrix"][1][2], 2.8)
 
     def test_sidecars_written_but_not_uploaded_when_upload_off(self):
         with TemporaryDirectory() as root:

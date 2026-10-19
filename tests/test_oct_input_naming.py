@@ -60,6 +60,23 @@ class InputNamingTests(unittest.TestCase):
         literal = self.acquisition(filename_pattern="spectral_{image}.nii")
         self.assertIsNone(parse_input_name("spectral_0001.nii.gz", literal, 2))
 
+    def test_modality_after_separator_is_optional(self):
+        # OCTAcquisition: spectral_0001.nii plus spectral_0001_processed_aip.nii etc.
+        acq = self.acquisition(filename_pattern="spectral_{image}_{modality}.nii")
+        for name, modality in [("spectral_0001.nii", "spectral"),
+                               ("spectral_0001_processed_aip.nii", "aip"),
+                               ("spectral_0001_processed_retardance.nii", "ret"),
+                               ("spectral_0001_processed_surface_finding.nii", "surf")]:
+            with self.subTest(name=name):
+                parsed = parse_input_name(name, acq, 2, slice_id=1, mosaic_slot=1)
+                self.assertEqual((parsed.image_index, parsed.modality), (1, modality))
+        # Unmapped labels (the processed volume) are still ignored.
+        self.assertIsNone(parse_input_name("spectral_0001_processed.nii", acq, 2,
+                                           slice_id=1, mosaic_slot=1))
+        # {modality} without a separator before it stays required.
+        acq = self.acquisition(filename_pattern="{modality}_{image}.nii")
+        self.assertIsNone(parse_input_name("_0001.nii", acq, 2, slice_id=1, mosaic_slot=1))
+
     def test_literal_suffix(self):
         acq = self.acquisition(filename_pattern="s{slice}_i{image}_{acq}.nii")
         self.assertEqual(parse_input_name("s1_i2_normal0deg.nii", acq, 2).modality, "spectral")

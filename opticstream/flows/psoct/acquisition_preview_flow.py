@@ -22,7 +22,7 @@ from opticstream.config.psoct_scan_config import PSOCTScanConfigModel
 from opticstream.data_processing.qc.convert_image import convert_image
 from opticstream.flows.psoct.utils import get_slice_paths, mosaic_context_from_ident
 from opticstream.state.oct_project_state import OCTMosaicId
-from opticstream.tasks.slack_notification import upload_multiple_files_to_slack
+from opticstream.tasks.slack_notification import enface_order_line, upload_multiple_files_to_slack
 from opticstream.utils.oct_input_naming import compile_pattern
 from opticstream.utils.slack_settings import slack_notifications_enabled
 
@@ -313,7 +313,8 @@ def run_preview(config, mosaic_ident, input_dir, acquisition, batch_id=None, *, 
             scope = "full acquisition" if batch_id is None else f"batch {batch_id}"
             label = f"{mosaic_ident.project_name}, slice {mosaic_ident.slice_id}, mosaic {mosaic_ident.mosaic_id}, {acquisition}, {scope}"
             results = upload_multiple_files_to_slack(filepaths=paths,
-                titles=[f"{label} - {m.upper()}" for m in remaining], initial_comment=label)
+                titles=[f"{label} - {m.upper()}" for m in remaining],
+                initial_comment=f"{label}\n{enface_order_line(remaining)}")
             for modality, path in zip(remaining, paths):
                 if results.get(path):
                     progress["uploaded"].append(modality)
