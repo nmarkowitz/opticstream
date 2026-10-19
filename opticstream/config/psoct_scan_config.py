@@ -249,7 +249,7 @@ class JSONParams(BaseModel):
         description="Tissue deformation relative to the fresh sample, in percent",
     )
     SampleEmbeddingRefractiveIndex: float = Field(
-        default=1.33,
+        default=1.42,
         gt=0.0,
         description="Refractive index of the embedding medium (in AcquisitionParameters)",
     )
