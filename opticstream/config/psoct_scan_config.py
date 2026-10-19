@@ -165,6 +165,11 @@ class PSOCTAcquisitionParams(BaseModel):
         ge=1,
         description="Number of pixels in the y-direction for tiles",
     )
+    tile_size_z: int = Field(
+        default=1152,
+        ge=1,
+        description="Number of pixels in the z-direction for tiles",
+    )
     tile_overlap: float = Field(
         default=20.0,
         ge=0.0,
@@ -193,7 +198,7 @@ class PSOCTAcquisitionParams(BaseModel):
         description="Type of tile saving format",
     )
     wavelength_um: float = Field(
-        default=1.3,
+        default=1.31,
         gt=0.0,
         description="Center wavelength in microns",
     )
@@ -213,6 +218,51 @@ class PSOCTAcquisitionParams(BaseModel):
         if any(v <= 0 for v in value):
             raise ValueError("scan_resolution_3d values must be > 0")
         return value
+
+
+class JSONParams(BaseModel):
+    """User-entered fields of the BIDS sidecar JSON written next to each archived tile.
+
+    Everything else in the sidecar is fixed or computed from the scan config
+    (opticstream/utils/bids_sidecar.py).
+    """
+    Manufacturer: str = Field(default="Custom", description="Scanner manufacturer")
+    ManufacturersModelName: str = Field(
+        default="Custom", description="Manufacturer's model name of the scanner"
+    )
+    StationName: str = Field(
+        default="Human Swept-Source PSOCT System",
+        description="Name of the imaging system",
+    )
+    BodyPartDetails: str = Field(
+        default="corpus callosum", description="Region of the brain that was imaged"
+    )
+    SampleEmbedding: str = Field(
+        default="agarose", description="Medium the sample is embedded in"
+    )
+    SampleFixation: str = Field(
+        default="4% paraformaldehyde, 2% glutaraldehyde",
+        description="Fixative and concentration",
+    )
+    TissueDeformationScaling: float = Field(
+        default=100,
+        description="Tissue deformation relative to the fresh sample, in percent",
+    )
+    SampleEmbeddingRefractiveIndex: float = Field(
+        default=1.33,
+        gt=0.0,
+        description="Refractive index of the embedding medium (in AcquisitionParameters)",
+    )
+    ImageAcquisitionProtocol: str = Field(
+        default=(
+            "data was acquired using a 1310nm swept-source OCT system with "
+            "polarization sensitivity"
+        ),
+        description=(
+            "Description of the system and acquisition. The scan pattern, tile step "
+            "sizes and, for each slice's second mosaic, the mechanical tilt are appended"
+        ),
+    )
 
 
 class PSOCTProcessingParams(BaseModel):
@@ -392,9 +442,13 @@ class PSOCTScanConfigModel(BaseModel):
         ...,
         description="Physical and hardware facts about the acquisition",
     )
-    processing: PSOCTProcessingParams = Field(
-        default_factory=PSOCTProcessingParams,
-        description="Project-level MATLAB processing options",
+
+    json_params: JSONParams = Field(
+        default_factory=JSONParams,
+        description=(
+            "User-entered fields of the BIDS sidecar JSON written next to each archived "
+            "raw/complex tile when the bids-sidecars-enabled Prefect Variable is true"
+        ),
     )
 
     stitched_enface_slack_upload: bool = Field(
@@ -404,17 +458,6 @@ class PSOCTScanConfigModel(BaseModel):
             "to Slack. The JPEGs are always written; when false, only the acquisition "
             "enface previews from `ops oct watch` go to Slack."
         ),
-    )
-
-    mask_threshold_normal: float = Field(
-        default=60.0,
-        ge=0.0,
-        description="Threshold for mask generation and coordinate processing for normal illumination (default: 60.0)",
-    )
-    mask_threshold_tilted: float = Field(
-        default=55.0,
-        ge=0.0,
-        description="Threshold for mask generation and coordinate processing for tilted illumination (default: 55.0)",
     )
 
     dandiset_path: Path | None = Field(
@@ -439,7 +482,7 @@ class PSOCTScanConfigModel(BaseModel):
     )
     archive_tile_name_format: str = Field(
         default=(
-            "{project_name}_sample-{slice_id:04d}_acq-{acq}_chunk-{tile_id:04d}_OCT.nii.gz"
+            "{project_name}_sample-slice{slice_id:04d}_acq-{acq}_chunk-{tile_id:04d}_OCT.nii.gz"
         ),
         description=(
             "Filename template for archived tile outputs "
@@ -448,48 +491,9 @@ class PSOCTScanConfigModel(BaseModel):
             "If 'project_name' is not 'sub-<subject_id>', then replace 'project_name' with 'sub-<subject_id>' in the template for BIDS compliance"
         ),
     )
-    bids_sidecar_template: Dict[str, Any] = Field(
-        # Intentional literal default; a default factory does not work with the Prefect blocks UI.
-        default={
-            "Manufacturer": "Custom",
-            "ManufacturersModelName": "Custom",
-            "StationName": "Human Swept-Source PSOCT System",
-            "InstitutionName": "Martinos Biomedical Imaging Center",
-            "SliceThickness": 0.5,
-            "PixelSize": [0.01, 0.01],
-            "PixelSizeUnits": "mm",
-            "BodyPart": "BRAIN",
-            "BodyPartDetails": "corpus callosum",
-            "SampleEnvironment": "ex vivo",
-            "SampleEmbedding": "agarose",
-            "SampleFixation": "4% paraformaldehyde, 2% glutaraldehyde",
-            "TissueDeformationScaling": 100,
-            "ChunkTransformationMatrix": [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
-            "ChunkTransformationMatrixAxis": ["X", "Y"],
-            "ImageAcquisitionProtocol": [
-                "data was acquired using a 1310nm swept-source OCT system with polarization sensitivity;",
-                "acquisition was performed in a snake-by-columns pattern ordered up-right;",
-                "acquisition was performed with a {xstep}mm step size in X direction "
-                "and {ystep}mm step size in Y direction",
-            ],
-            "OtherAcquisitionParameters": "",
-        },
-        description=(
-            "BIDS sidecar JSON written next to each archived raw/complex tile when the "
-            "bids-sidecars-enabled Prefect Variable is true. Keys are copied as-is, except: "
-            "PixelSize (acquisition.scan_resolution_3d x/y), PixelSizeUnits (always mm), "
-            "SliceThickness (acquisition.slice_thickness_um, in mm) and "
-            "ChunkTransformationMatrix/ChunkTransformationMatrixAxis (the tile's nominal "
-            "position in its mosaic from acquisition order, in mm), which are filled in. "
-            "Strings may use {xstep} and {ystep}, the nominal tile step in mm for the tile's "
-            "mosaic. A list ImageAcquisitionProtocol is joined into one string. "
-            "Fields to review per project: BodyPartDetails, SampleEmbedding, SampleFixation, "
-            "TissueDeformationScaling, OtherAcquisitionParameters."
-        ),
-    )
     complex_tile_name_format: str = Field(
         default=(
-            "{project_name}_sample-{slice_id:04d}_acq-{acq}_chunk-{tile_id:04d}"
+            "{project_name}_sample-slice{slice_id:04d}_acq-{acq}_chunk-{tile_id:04d}"
             "_desc-complex_OCT.nii.gz"
         ),
         description=(
@@ -557,6 +561,16 @@ class PSOCTScanConfigModel(BaseModel):
             "are unaffected."
         ),
     )
+    mask_threshold_normal: float = Field(
+        default=60.0,
+        ge=0.0,
+        description="Threshold for mask generation and coordinate processing for normal illumination (default: 60.0)",
+    )
+    mask_threshold_tilted: float = Field(
+        default=55.0,
+        ge=0.0,
+        description="Threshold for mask generation and coordinate processing for tilted illumination (default: 55.0)",
+    )
 
     crop_focus_plane_depth: int = Field(
         default=500,
@@ -571,6 +585,10 @@ class PSOCTScanConfigModel(BaseModel):
     matlab_root: Path | None = Field(
         default_factory=psoct_toolbox.get_matlab_root,
         description="MATLAB installation root used by psoct_toolbox execution",
+    )
+    processing: PSOCTProcessingParams = Field(
+        default_factory=PSOCTProcessingParams,
+        description="Project-level MATLAB processing options",
     )
     zarr_config: ZarrConfig = Field(
         ...,

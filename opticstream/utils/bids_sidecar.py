@@ -1,19 +1,17 @@
 """BIDS sidecar JSON files for archived OCT tiles.
 
-Each archived tile (raw or complex) can get a ``<name>.json`` sidecar built from the
-scan config's ``bids_sidecar_template``. PixelSize (mm), SliceThickness (mm) and the
-``{xstep}``/``{ystep}`` template placeholders come from the scan config, and
-ChunkTransformationMatrix places the tile at its nominal position in the mosaic, from
-its acquisition order. Two Prefect Variables switch writing and DANDI
-upload on and off server-wide.
+Each archived tile (raw or complex) can get a ``<name>.json`` sidecar. The user-entered
+fields come from the scan config's ``json_params`` (``JSONParams``); everything else is
+fixed (``FIXED_FIELDS``) or computed from the scan config: PixelSize (mm), SliceThickness
+(mm), AcquisitionParameters, and ChunkTransformationMatrix, which places the tile at its
+nominal position in the mosaic, from its acquisition order. Two Prefect Variables switch
+writing and DANDI upload on and off server-wide.
 """
 
 from __future__ import annotations
 
-import copy
 import json
 import os
-import re
 import tempfile
 from pathlib import Path
 from typing import Any, Mapping
@@ -31,8 +29,12 @@ from opticstream.flows.psoct.utils import mosaic_position_in_slice
 GRID_TYPE = "snake-by-columns"
 GRID_ORDER = "up-right"
 PIXEL_SIZE_UNITS = "mm"
-# Added to ImageAcquisitionProtocol for tiles of each slice's second (tilted) mosaic.
-MECHANICAL_TILT_LINE = "acquired at mechanical tilt of {mechanical_tilt} degrees"
+# Sidecar fields that are the same for every project.
+FIXED_FIELDS = {
+    "InstitutionName": "Martinos Biomedical Imaging Center",
+    "BodyPart": "BRAIN",
+    "SampleEnvironment": "ex vivo",
+}
 
 
 def _variable_flag(name: str, default: bool) -> bool:
@@ -72,72 +74,114 @@ def tile_step_mm(config, mosaic_context) -> tuple[float, float]:
     )
 
 
-_PLACEHOLDER = re.compile(r"\{(\w+)\}")
+def _number(value: float) -> int | float:
+    """Whole numbers as int so JSON shows ``350`` rather than ``350.0``."""
+    return int(value) if float(value).is_integer() else value
 
 
-def _fill_placeholders(value: Any, values: Mapping[str, float]) -> Any:
-    """Replace ``{name}`` in template strings (also inside lists/dicts); unknown names stay."""
-    if isinstance(value, str):
-
-        def replace(match: re.Match[str]) -> str:
-            name = match.group(1)
-            return f"{values[name]:g}" if name in values else match.group(0)
-
-        return _PLACEHOLDER.sub(replace, value)
-    if isinstance(value, list):
-        return [_fill_placeholders(item, values) for item in value]
-    if isinstance(value, dict):
-        return {key: _fill_placeholders(item, values) for key, item in value.items()}
-    return value
+def _acquisition_protocol(params, xstep: float, ystep: float, tilt: float | None) -> str:
+    """The user's protocol text followed by the scan pattern, steps and tilt, as one string."""
+    parts = [params.ImageAcquisitionProtocol.strip().rstrip(";")]
+    parts.append(f"acquisition was performed in a {GRID_TYPE} pattern ordered {GRID_ORDER}")
+    parts.append(
+        f"acquisition was performed with a {xstep:g}mm step size in X direction "
+        f"and {ystep:g}mm step size in Y direction"
+    )
+    if tilt is not None:
+        parts.append(f"acquired at mechanical tilt of {tilt:g} degrees")
+    return "; ".join(part for part in parts if part)
 
 
-def tile_sidecar(config, mosaic_context, tile_number: int) -> dict[str, Any]:
-    """Sidecar content for one tile: the template plus computed geometry keys.
+def _array_order(x_pixels: int, y_pixels: int, z_pixels: int, complex_tile: bool) -> str:
+    """How the tile's NIfTI array is laid out."""
+    if complex_tile:
+        return (
+            f"Complex Jones volume (float32). Array order is [4 x {x_pixels} A-lines: "
+            "real(J1), imag(J1), real(J2), imag(J2), fast axis, X; "
+            f"B-scan ({y_pixels}; slow axis, Y); depth]"
+        )
+    return (
+        f"Array order is [spectral sample ({z_pixels}, k-space), A-line (2 x {x_pixels}: "
+        "channel 1 co-polarization, then channel 2 cross-polarization; fast axis, X), "
+        f"B-scan ({y_pixels}; slow axis, Y)]"
+    )
 
-    Template strings may use ``{xstep}``/``{ystep}`` (tile step in mm) and
-    ``{mechanical_tilt}`` (degrees). Tiles of each slice's second mosaic get
-    ``MECHANICAL_TILT_LINE`` appended to ``ImageAcquisitionProtocol``, and a list
-    protocol is joined into one string, as BIDS expects. The
-    translation is the tile's nominal offset from the mosaic's first grid cell,
-    column/row x step, in PixelSizeUnits (mm).
+
+def tile_sidecar(
+    config, mosaic_context, tile_number: int, complex_tile: bool = False
+) -> dict[str, Any]:
+    """Sidecar content for one tile.
+
+    ``config.json_params`` supplies the user-entered fields; the rest is fixed or
+    computed. Tiles of each slice's second mosaic note the mechanical tilt in
+    ImageAcquisitionProtocol. The translation is the tile's nominal offset from the
+    mosaic's first grid cell, column/row x step, in PixelSizeUnits (mm).
+    ``complex_tile`` selects the complex-volume array description.
     """
+    params = config.json_params
     xstep, ystep = tile_step_mm(config, mosaic_context)
-    values = {
-        "xstep": xstep,
-        "ystep": ystep,
-        "mechanical_tilt": float(config.acquisition.mechanical_tilt_deg),
-    }
-    sidecar = _fill_placeholders(copy.deepcopy(dict(config.bids_sidecar_template)), values)
-    protocol = sidecar.get("ImageAcquisitionProtocol")
-    lines = list(protocol) if isinstance(protocol, list) else [protocol] if protocol else []
-    if mosaic_position_in_slice(mosaic_context.mosaic_id, config.mosaics_per_slice) == 2:
-        lines.append(_fill_placeholders(MECHANICAL_TILT_LINE, values))
-    if lines:
-        sidecar["ImageAcquisitionProtocol"] = " ".join(str(line).strip() for line in lines)
+    tilted = mosaic_position_in_slice(mosaic_context.mosaic_id, config.mosaics_per_slice) == 2
+    tilt = float(config.acquisition.mechanical_tilt_deg) if tilted else 0.0
     grid = Grid(
         GRID_TYPE,
         rows=mosaic_context.grid_size_y(config),
         columns=mosaic_context.grid_size_x(config),
         direction=GRID_ORDER,
     )
+    x_pixels = mosaic_context.tile_size_x(config)
+    y_pixels = mosaic_context.tile_size_y(config)
+    z_pixels = config.acquisition.tile_size_z
     tile = grid[tile_number]
-    sidecar.update(
-        PixelSize=pixel_size_mm(config),
-        PixelSizeUnits=PIXEL_SIZE_UNITS,
-        SliceThickness=round(config.acquisition.slice_thickness_um / 1000.0, 9),
-        ChunkTransformationMatrix=[
+    return {
+        "Manufacturer": params.Manufacturer,
+        "ManufacturersModelName": params.ManufacturersModelName,
+        "StationName": params.StationName,
+        "InstitutionName": FIXED_FIELDS["InstitutionName"],
+        "SliceThickness": round(config.acquisition.slice_thickness_um / 1000.0, 9),
+        "PixelSize": pixel_size_mm(config),
+        "PixelSizeUnits": PIXEL_SIZE_UNITS,
+        "BodyPart": FIXED_FIELDS["BodyPart"],
+        "BodyPartDetails": params.BodyPartDetails,
+        "SampleEnvironment": FIXED_FIELDS["SampleEnvironment"],
+        "SampleEmbedding": params.SampleEmbedding,
+        "SampleFixation": params.SampleFixation,
+        "TissueDeformationScaling": _number(params.TissueDeformationScaling),
+        "ChunkTransformationMatrix": [
             [1, 0, round(tile.col * xstep, 6)],
             [0, 1, round(tile.row * ystep, 6)],
             [0, 0, 1],
         ],
-        ChunkTransformationMatrixAxis=["X", "Y"],
-    )
-    return sidecar
+        "ChunkTransformationMatrixAxis": ["X", "Y"],
+        "ImageAcquisitionProtocol": _acquisition_protocol(
+            params, xstep, ystep, tilt if tilted else None
+        ),
+        "AcquisitionParameters": {
+            "CentralWavelength": f"{config.acquisition.wavelength_um * 1000.0:g} nm",
+            "XStepSize": f"{xstep:g} mm",
+            "YStepSize": f"{ystep:g} mm",
+            "ZStepSize": "n/a",
+            "XPixelNumber": x_pixels,
+            "YPixelNumber": y_pixels,
+            "ZPixelNumber": z_pixels,
+            "MechanicalTilt": f"{tilt:g} degrees",
+            "GridOrder": GRID_ORDER,
+            "GridType": GRID_TYPE,
+            "GridNumRows": grid.rows,
+            "GridNumCols": grid.columns,
+            "SampleEmbeddingRefractiveIndex": _number(params.SampleEmbeddingRefractiveIndex),
+        },
+        "OtherAcquisitionParameters": _array_order(x_pixels, y_pixels, z_pixels, complex_tile),
+    }
 
 
-def batch_sidecars(config, mosaic_context, tile_numbers) -> dict[int, dict[str, Any]]:
+def batch_sidecars(
+    config, mosaic_context, tile_numbers, complex_tile: bool = False
+) -> dict[int, dict[str, Any]]:
     """Sidecar content for each tile number of a batch."""
-    return {number: tile_sidecar(config, mosaic_context, number) for number in tile_numbers}
+    return {
+        number: tile_sidecar(config, mosaic_context, number, complex_tile)
+        for number in tile_numbers
+    }
 
 
 def sidecar_path(image_path: str | Path) -> Path:

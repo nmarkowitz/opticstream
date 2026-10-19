@@ -308,7 +308,10 @@ def process_tile_batch(
             complex_dir=complex_dir,
             sidecars=(
                 batch_sidecars(
-                    config, mosaic_context, [ref.tile_number for ref in file_reference_list]
+                    config,
+                    mosaic_context,
+                    [ref.tile_number for ref in file_reference_list],
+                    complex_tile=True,
                 )
                 if bids_sidecars_enabled() else None
             ),

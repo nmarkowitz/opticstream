@@ -6,9 +6,15 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import nibabel as nib
+import numpy as np
 from niizarr import ZarrConfig
 
-from opticstream.config.psoct_scan_config import PSOCTAcquisitionParams, PSOCTScanConfigModel
+from opticstream.config.psoct_scan_config import (
+    JSONParams,
+    PSOCTAcquisitionParams,
+    PSOCTScanConfigModel,
+)
 from opticstream.flows.psoct import tile_batch_archive_flow as archive_flow
 from opticstream.flows.psoct.utils import mosaic_context_from_ids
 from opticstream.state.oct_project_state import OCTBatchId
@@ -27,6 +33,10 @@ def scan_config(root="/tmp"):
     )
 
 
+def write_nifti(path, shape, dtype):
+    nib.save(nib.Nifti1Image(np.zeros(shape, dtype=dtype), np.eye(4)), str(path))
+
+
 def context(mosaic_id):
     return mosaic_context_from_ids(slice_id=1, mosaic_id=mosaic_id, mosaics_per_slice=2)
 
@@ -38,33 +48,47 @@ def variables(**values):
 
 
 class TileSidecarTests(unittest.TestCase):
-    def test_template_kept_and_geometry_computed(self):
+    def test_user_fields_and_geometry(self):
         cfg = scan_config()
+        cfg.json_params = JSONParams(BodyPartDetails="hippocampus", SampleEmbedding="gelatin",
+                                     TissueDeformationScaling=95.5)
         sidecar = bids_sidecar.tile_sidecar(cfg, context(1), 1)
-        self.assertEqual(sidecar["BodyPart"], "BRAIN")
+        self.assertEqual(sidecar["BodyPartDetails"], "hippocampus")
+        self.assertEqual(sidecar["SampleEmbedding"], "gelatin")
+        self.assertEqual(sidecar["TissueDeformationScaling"], 95.5)
+        self.assertEqual(sidecar["Manufacturer"], "Custom")
         self.assertEqual(sidecar["SampleFixation"], "4% paraformaldehyde, 2% glutaraldehyde")
+        # Fixed fields.
+        self.assertEqual(sidecar["BodyPart"], "BRAIN")
+        self.assertEqual(sidecar["SampleEnvironment"], "ex vivo")
+        self.assertEqual(sidecar["InstitutionName"], "Martinos Biomedical Imaging Center")
         # scan_resolution_3d is 0.01 mm; slice_thickness_um is 500.
         self.assertEqual(sidecar["PixelSize"], [0.01, 0.01])
         self.assertEqual(sidecar["PixelSizeUnits"], "mm")
         self.assertEqual(sidecar["SliceThickness"], 0.5)
         self.assertEqual(sidecar["ChunkTransformationMatrixAxis"], ["X", "Y"])
-        # The template itself is never modified.
-        self.assertEqual(cfg.bids_sidecar_template["PixelSize"], [0.01, 0.01])
-        self.assertIsInstance(cfg.bids_sidecar_template["ImageAcquisitionProtocol"], list)
 
-    def test_protocol_steps_filled_and_joined(self):
+    def test_refractive_index_must_be_positive(self):
+        with self.assertRaises(ValueError):
+            JSONParams(SampleEmbeddingRefractiveIndex=0)
+
+    def test_protocol_user_text_then_steps(self):
         cfg = scan_config()
+        cfg.json_params = JSONParams(ImageAcquisitionProtocol="custom system;")
         normal = bids_sidecar.tile_sidecar(cfg, context(1), 1)["ImageAcquisitionProtocol"]
         tilted = bids_sidecar.tile_sidecar(cfg, context(2), 1)["ImageAcquisitionProtocol"]
-        self.assertIsInstance(normal, str)
-        self.assertIn("2.8mm step size in X direction and 2.8mm step size in Y", normal)
+        self.assertEqual(
+            normal,
+            "custom system; acquisition was performed in a snake-by-columns pattern ordered "
+            "up-right; acquisition was performed with a 2.8mm step size in X direction and "
+            "2.8mm step size in Y direction")
         # Tilted tiles are 200 px wide: 200 x 0.8 x 0.01 mm.
         self.assertIn("1.6mm step size in X direction and 2.8mm step size in Y", tilted)
 
     def test_mechanical_tilt_line_only_for_second_mosaic(self):
         cfg = scan_config()
         cfg.acquisition.mechanical_tilt_deg = 12.5
-        line = "acquired at mechanical tilt of 12.5 degrees"
+        line = "; acquired at mechanical tilt of 12.5 degrees"
         # Mosaics 1/2 are slice 1's first/second; mosaic 4 is slice 2's second.
         for mosaic_id, expected in ((1, False), (2, True), (3, False), (4, True)):
             ctx = mosaic_context_from_ids(slice_id=(mosaic_id + 1) // 2, mosaic_id=mosaic_id,
@@ -72,19 +96,13 @@ class TileSidecarTests(unittest.TestCase):
             protocol = bids_sidecar.tile_sidecar(cfg, ctx, 1)["ImageAcquisitionProtocol"]
             self.assertEqual(protocol.endswith(line), expected, mosaic_id)
 
-    def test_mechanical_tilt_line_added_without_template_protocol(self):
+    def test_array_order_for_raw_and_complex_tiles(self):
         cfg = scan_config()
-        cfg.bids_sidecar_template = {}
-        self.assertNotIn("ImageAcquisitionProtocol", bids_sidecar.tile_sidecar(cfg, context(1), 1))
-        self.assertEqual(bids_sidecar.tile_sidecar(cfg, context(2), 1)["ImageAcquisitionProtocol"],
-                         "acquired at mechanical tilt of 0 degrees")
-
-    def test_unknown_placeholders_are_left_as_is(self):
-        cfg = scan_config()
-        cfg.bids_sidecar_template = {"Note": "tilt {optical_tilt}, x {xstep}", "N": [1, "{ystep}"]}
-        sidecar = bids_sidecar.tile_sidecar(cfg, context(1), 1)
-        self.assertEqual(sidecar["Note"], "tilt {optical_tilt}, x 2.8")
-        self.assertEqual(sidecar["N"], [1, "2.8"])
+        raw = bids_sidecar.tile_sidecar(cfg, context(1), 1)["OtherAcquisitionParameters"]
+        cplx = bids_sidecar.tile_sidecar(cfg, context(1), 1, complex_tile=True)
+        self.assertIn("[spectral sample (1152, k-space), A-line (2 x 350", raw)
+        self.assertIn("B-scan (350; slow axis, Y)", raw)
+        self.assertIn("4 x 350 A-lines", cplx["OtherAcquisitionParameters"])
 
     def test_matrix_follows_snake_up_right_order(self):
         cfg, ctx = scan_config(), context(1)
@@ -105,6 +123,23 @@ class TileSidecarTests(unittest.TestCase):
         self.assertEqual(matrix, [[1, 0, 1.6], [0, 1, 0.0], [0, 0, 1]])
         first = bids_sidecar.tile_sidecar(cfg, context(2), 1)["ChunkTransformationMatrix"]
         self.assertEqual(first[1][2], 5.6)
+
+    def test_acquisition_parameters_filled_per_mosaic(self):
+        cfg = scan_config()
+        cfg.acquisition.mechanical_tilt_deg = 12.5
+        normal = bids_sidecar.tile_sidecar(cfg, context(1), 1)["AcquisitionParameters"]
+        tilted = bids_sidecar.tile_sidecar(cfg, context(2), 1)["AcquisitionParameters"]
+        self.assertEqual(normal["CentralWavelength"], "1310 nm")
+        self.assertEqual(normal["XStepSize"], "2.8 mm")
+        self.assertEqual((normal["XPixelNumber"], normal["YPixelNumber"]), (350, 350))
+        self.assertEqual((normal["GridNumRows"], normal["GridNumCols"]), (2, 3))
+        self.assertEqual(normal["MechanicalTilt"], "0 degrees")
+        self.assertEqual(tilted["XStepSize"], "1.6 mm")
+        self.assertEqual(tilted["XPixelNumber"], 200)
+        self.assertEqual((tilted["GridNumRows"], tilted["GridNumCols"]), (3, 2))
+        self.assertEqual(tilted["MechanicalTilt"], "12.5 degrees")
+        self.assertEqual(normal["ZPixelNumber"], 1152)
+        self.assertEqual(normal["SampleEmbeddingRefractiveIndex"], 1.33)
 
     def test_sidecar_path(self):
         self.assertEqual(bids_sidecar.sidecar_path("/a/x_tile-0003_OCT.nii.gz"),
@@ -130,7 +165,9 @@ class ArchiveIntegrationTests(unittest.TestCase):
         complex_dir.mkdir()
         refs = [SimpleNamespace(tile_number=n) for n in (1, 2)]
         for n in (1, 2):
-            (complex_dir / f"mosaic_001_image_{n:04d}_complex.nii").write_bytes(b"x")
+            # Complex tiles are [4 x A-lines, B-lines, depth].
+            write_nifti(complex_dir / f"mosaic_001_image_{n:04d}_complex.nii", (8, 2, 5),
+                        np.float32)
         batch = OCTBatchId(project_name="sub-T", slice_id=1, mosaic_id=1, batch_id=1)
         sidecars = bids_sidecar.batch_sidecars(scan_config(), context(1), [1, 2])
 
@@ -184,7 +221,8 @@ class ArchiveIntegrationTests(unittest.TestCase):
     def test_raw_batch_upload_list_includes_sidecars(self):
         with TemporaryDirectory() as root:
             image = Path(root) / "t-0001_OCT.nii.gz"
-            image.write_bytes(b"x")
+            # Spectral tiles: 100 samples -> 100 // 2 - 24 = 26 depth pixels.
+            write_nifti(image, (100, 4, 2), np.int16)
             batch = OCTBatchId(project_name="sub-T", slice_id=1, mosaic_id=1, batch_id=1)
             sidecars = bids_sidecar.batch_sidecars(scan_config(), context(1), [1])
             with patch.object(archive_flow, "get_run_logger", return_value=Mock()), \

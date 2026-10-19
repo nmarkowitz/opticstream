@@ -9,19 +9,36 @@ sub-x_slice-0001_acq-normal0deg_tile-0003_OCT.nii.gz
 sub-x_slice-0001_acq-normal0deg_tile-0003_OCT.json
 ```
 
-## Content: `bids_sidecar_template`
+## Content: `json_params`
 
-The `PSOCTScanConfig` block has an editable JSON field, `bids_sidecar_template`.
-Its keys are copied into each sidecar as-is (Manufacturer, BodyPart,
-SampleFixation, …), except for these keys, which are filled in for each tile:
+The `PSOCTScanConfig` block has a `json_params` section with the only fields you
+enter yourself. They are copied into every sidecar:
+
+| Field | Default |
+|---|---|
+| `Manufacturer` | `Custom` |
+| `ManufacturersModelName` | `Custom` |
+| `StationName` | `Human Swept-Source PSOCT System` |
+| `BodyPartDetails` | `corpus callosum` |
+| `SampleEmbedding` | `agarose` |
+| `SampleFixation` | `4% paraformaldehyde, 2% glutaraldehyde` |
+| `TissueDeformationScaling` | `100` |
+| `SampleEmbeddingRefractiveIndex` | `1.33` (written inside `AcquisitionParameters`) |
+| `ImageAcquisitionProtocol` | `data was acquired using a 1310nm swept-source OCT system with polarization sensitivity` |
+
+Every other key is fixed or computed for each tile:
 
 | Key | Value |
 |---|---|
+| `InstitutionName`, `BodyPart`, `SampleEnvironment` | fixed: `Martinos Biomedical Imaging Center`, `BRAIN`, `ex vivo` |
 | `PixelSize` | `acquisition.scan_resolution_3d[:2]` (x, y), in mm, e.g. `[0.01, 0.01]` |
 | `PixelSizeUnits` | always `"mm"` |
 | `SliceThickness` | `acquisition.slice_thickness_um` converted to mm, e.g. `0.5` |
 | `ChunkTransformationMatrix` | `[[1, 0, tx], [0, 1, ty], [0, 0, 1]]`, the tile's nominal position in its mosaic, in mm |
 | `ChunkTransformationMatrixAxis` | `["X", "Y"]` |
+| `ImageAcquisitionProtocol` | your text, then the scan pattern, the X/Y step sizes and, for each slice's second mosaic, `acquired at mechanical tilt of N degrees`, joined with `; ` |
+| `AcquisitionParameters` | `CentralWavelength` (`acquisition.wavelength_um`), `XStepSize`/`YStepSize` (the steps below), `ZStepSize` (`n/a`), `XPixelNumber`/`YPixelNumber` (the mosaic's tile size), `ZPixelNumber` (`acquisition.tile_size_z`), `MechanicalTilt` (`acquisition.mechanical_tilt_deg` for each slice's second mosaic, else 0), `GridOrder`/`GridType` (`up-right`, `snake-by-columns`), `GridNumRows`/`GridNumCols` (the mosaic's grid) and `SampleEmbeddingRefractiveIndex` |
+| `OtherAcquisitionParameters` | the array layout of the file: raw spectral `[spectral sample, 2 x A-lines (channel 1 then channel 2), B-scan]`, or complex `[4 x A-lines, B-scan, depth]` |
 
 The translation comes from the tile's place in acquisition order. Tiles are
 taken snake-by-columns, up-right, the same order the stitcher and the enface
@@ -38,27 +55,6 @@ Here `column` is the batch (0-based) and `row` is the grid row counted from the
 top (0-based), so tile 1 sits in the bottom row. Normal and tilted mosaics use
 their own `grid_size_*` and `tile_size_x_*`. The values are nominal: they
 assume perfect stage steps and are not the stitched positions.
-
-### Placeholders
-
-Any string in the template may contain `{xstep}` and `{ystep}`, the step above
-in mm for the tile's mosaic (so normal and tilted tiles get their own values).
-`{mechanical_tilt}` is `acquisition.mechanical_tilt_deg`, in degrees.
-
-Tiles of each slice's second mosaic (the tilted acquisition) also get
-`acquired at mechanical tilt of {mechanical_tilt} degrees` appended to
-`ImageAcquisitionProtocol`. Set `acquisition.mechanical_tilt_deg` in the block
-(default `0`).
-Unknown placeholders are left as written. If `ImageAcquisitionProtocol` is a
-list of strings, the lines are joined with spaces into one string, since BIDS
-expects a single string:
-
-```json
-"ImageAcquisitionProtocol": [
-  "data was acquired using a 1310nm swept-source OCT system with polarization sensitivity;",
-  "acquisition was performed with a {xstep}mm step size in X direction and {ystep}mm step size in Y direction"
-]
-```
 
 ## Switches (Prefect Variables)
 
