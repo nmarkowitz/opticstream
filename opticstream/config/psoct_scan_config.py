@@ -241,8 +241,8 @@ class JSONParams(BaseModel):
         default="agarose", description="Medium the sample is embedded in"
     )
     SampleFixation: str = Field(
-        default="4% paraformaldehyde, 2% glutaraldehyde",
-        description="Fixative and concentration",
+        default="mineral oil",
+        description="Medium the sample is placed in bath",
     )
     TissueDeformationScaling: float = Field(
         default=100,

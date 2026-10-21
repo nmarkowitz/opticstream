@@ -57,7 +57,7 @@ class TileSidecarTests(unittest.TestCase):
         self.assertEqual(sidecar["SampleEmbedding"], "gelatin")
         self.assertEqual(sidecar["TissueDeformationScaling"], 95.5)
         self.assertEqual(sidecar["Manufacturer"], "Custom")
-        self.assertEqual(sidecar["SampleFixation"], "4% paraformaldehyde, 2% glutaraldehyde")
+        self.assertEqual(sidecar["SampleFixation"], JSONParams().SampleFixation)
         # Fixed fields.
         self.assertEqual(sidecar["BodyPart"], "BRAIN")
         self.assertEqual(sidecar["SampleEnvironment"], "ex vivo")
@@ -139,7 +139,24 @@ class TileSidecarTests(unittest.TestCase):
         self.assertEqual((tilted["GridNumRows"], tilted["GridNumCols"]), (3, 2))
         self.assertEqual(tilted["MechanicalTilt"], "12.5 degrees")
         self.assertEqual(normal["ZPixelNumber"], 1152)
-        self.assertEqual(normal["SampleEmbeddingRefractiveIndex"], 1.33)
+        self.assertEqual(normal["SampleEmbeddingRefractiveIndex"],
+                         JSONParams().SampleEmbeddingRefractiveIndex)
+
+    def test_tile_location_in_acquisition_parameters(self):
+        cfg = scan_config()
+        ctx = mosaic_context_from_ids(slice_id=4, mosaic_id=8, mosaics_per_slice=2,
+                                      acquisition_mosaic_map={"normal0deg": 1, "tilted15deg": 2})
+        sidecar = bids_sidecar.tile_sidecar(cfg, ctx, 5)
+        params = sidecar["AcquisitionParameters"]
+        matrix = sidecar["ChunkTransformationMatrix"]
+        xstep, ystep = bids_sidecar.tile_step_mm(cfg, ctx)
+        self.assertEqual(params["ChunkNumber"], 5)
+        self.assertEqual(params["Acquisition"], "tilted15deg")
+        self.assertEqual(params["SliceNumber"], 4)
+        # Column/row are 1-based and match the matrix translation.
+        self.assertAlmostEqual(matrix[0][2], (params["ColNumber"] - 1) * xstep)
+        self.assertAlmostEqual(matrix[1][2], (params["RowNumber"] - 1) * ystep)
+        self.assertEqual((params["ColNumber"], params["RowNumber"]), (2, 2))
 
     def test_sidecar_path(self):
         self.assertEqual(bids_sidecar.sidecar_path("/a/x_tile-0003_OCT.nii.gz"),

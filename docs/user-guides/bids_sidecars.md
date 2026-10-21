@@ -21,9 +21,9 @@ enter yourself. They are copied into every sidecar:
 | `StationName` | `Human Swept-Source PSOCT System` |
 | `BodyPartDetails` | `corpus callosum` |
 | `SampleEmbedding` | `agarose` |
-| `SampleFixation` | `4% paraformaldehyde, 2% glutaraldehyde` |
+| `SampleFixation` | `mineral oil` |
 | `TissueDeformationScaling` | `100` |
-| `SampleEmbeddingRefractiveIndex` | `1.33` (written inside `AcquisitionParameters`) |
+| `SampleEmbeddingRefractiveIndex` | `1.42` (written inside `AcquisitionParameters`) |
 | `ImageAcquisitionProtocol` | `data was acquired using a 1310nm swept-source OCT system with polarization sensitivity` |
 
 Every other key is fixed or computed for each tile:
@@ -37,7 +37,7 @@ Every other key is fixed or computed for each tile:
 | `ChunkTransformationMatrix` | `[[1, 0, tx], [0, 1, ty], [0, 0, 1]]`, the tile's nominal position in its mosaic, in mm |
 | `ChunkTransformationMatrixAxis` | `["X", "Y"]` |
 | `ImageAcquisitionProtocol` | your text, then the scan pattern, the X/Y step sizes and, for each slice's second mosaic, `acquired at mechanical tilt of N degrees`, joined with `; ` |
-| `AcquisitionParameters` | `CentralWavelength` (`acquisition.wavelength_um`), `XStepSize`/`YStepSize` (the steps below), `ZStepSize` (`n/a`), `XPixelNumber`/`YPixelNumber` (the mosaic's tile size), `ZPixelNumber` (`acquisition.tile_size_z`), `MechanicalTilt` (`acquisition.mechanical_tilt_deg` for each slice's second mosaic, else 0), `GridOrder`/`GridType` (`up-right`, `snake-by-columns`), `GridNumRows`/`GridNumCols` (the mosaic's grid) and `SampleEmbeddingRefractiveIndex` |
+| `AcquisitionParameters` | `CentralWavelength` (`acquisition.wavelength_um`), `XStepSize`/`YStepSize` (the steps below), `ZStepSize` (`n/a`), `XPixelNumber`/`YPixelNumber` (the mosaic's tile size), `ZPixelNumber` (`acquisition.tile_size_z`), `MechanicalTilt` (`acquisition.mechanical_tilt_deg` for each slice's second mosaic, else 0), `GridOrder`/`GridType` (`up-right`, `snake-by-columns`), `GridNumRows`/`GridNumCols` (the mosaic's grid), `ChunkNumber` (the tile's 1-based number in the mosaic), `ColNumber`/`RowNumber` (its 1-based grid column and row, the same cell as `ChunkTransformationMatrix`), `Acquisition` (the slot's `acquisition_mosaic_map` label, e.g. `normal0deg`), `SliceNumber` and `SampleEmbeddingRefractiveIndex` |
 | `OtherAcquisitionParameters` | the array layout of the file: raw spectral `[spectral sample, 2 x A-lines (channel 1 then channel 2), B-scan]`, or complex `[4 x A-lines, B-scan, depth]` |
 
 The translation comes from the tile's place in acquisition order. Tiles are

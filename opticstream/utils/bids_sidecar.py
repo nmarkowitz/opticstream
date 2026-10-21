@@ -168,6 +168,12 @@ def tile_sidecar(
             "GridType": GRID_TYPE,
             "GridNumRows": grid.rows,
             "GridNumCols": grid.columns,
+            # 1-based; the same grid cell as ChunkTransformationMatrix.
+            "ChunkNumber": tile_number,
+            "ColNumber": tile.col + 1,
+            "RowNumber": tile.row + 1,
+            "Acquisition": mosaic_context.acq_for_filenames,
+            "SliceNumber": mosaic_context.slice_id,
             "SampleEmbeddingRefractiveIndex": _number(params.SampleEmbeddingRefractiveIndex),
         },
         "OtherAcquisitionParameters": _array_order(x_pixels, y_pixels, z_pixels, complex_tile),
