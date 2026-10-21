@@ -3,11 +3,11 @@ import warnings
 
 from pathlib import Path
 
-from prefect.blocks.system import Secret
 
 from opticstream.config import LSMScanConfig
 from opticstream.cli.lsm.cli import lsm_cli
-from opticstream.cli.setup_common import default_zarr_config
+from opticstream.config.constants import DANDI_API_TOKEN_BLOCK_NAME
+from opticstream.cli.setup_common import default_zarr_config, load_dandi_api_key
 from opticstream.config.lsm_scan_config import get_lsm_scan_config_block_name
 from opticstream.state.lsm_project_state import ensure_lock
 
@@ -54,7 +54,7 @@ def setup(
     project_base_path: Path | None = None,
     info_file: Path | None = None,
     output_path: Path | None = None,
-    dandi: str | None = None,
+    dandi: str | None = DANDI_API_TOKEN_BLOCK_NAME,
 ) -> None:
     update_block()
     ensure_lock(project_name)
@@ -72,7 +72,7 @@ def setup(
         project_base_path=project_base_path if project_base_path else Path('.'),
         info_file=info_file if info_file else Path('./info.mat'),
         output_path=output_path if output_path else Path('.'),
-        dandi_api_key=Secret.load(dandi) if dandi else None,
+        dandi_api_key=load_dandi_api_key(dandi),
         zarr_config=default_zarr_config(),
     )
     scan_config.save(block_name, overwrite=True)

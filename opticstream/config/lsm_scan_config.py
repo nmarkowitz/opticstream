@@ -94,8 +94,9 @@ class LSMScanConfigModel(BaseModel):
     dandi_api_key: Secret | None = Field(
         default=None,
         description=(
-            "Prefect Secret block containing the DANDI/LINC API key. "
-            "If not set, the uploader uses its instance-specific default Secret block."
+            "Prefect Secret block containing the DANDI/LINC API key. Project setup "
+            "selects the 'dandi-api-key' block by default. If not set, the uploader "
+            "uses its instance-specific default Secret block."
         ),
     )
 

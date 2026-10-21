@@ -41,8 +41,10 @@ It is composed from:
   naming formats, masking thresholds, `zarr_config`)
 
 Both LSM and PS-OCT project configurations may reference a Prefect `Secret`
-block in `dandi_api_key`. Select the block in the Prefect dashboard, or set it
-during project setup by passing its block name, for example:
+block in `dandi_api_key`. Project setup selects the `dandi-api-key` Secret block
+by default (with a warning and the field left unset if that block does not exist).
+Select another block in the Prefect dashboard, or pass its block name during
+project setup, for example:
 
 ```bash
 opticstream oct setup PROJECT_NAME --dandi noah-dandi-api-key

@@ -9,10 +9,10 @@ import warnings
 from pathlib import Path
 from typing import Literal
 
-from prefect.blocks.system import Secret
 
 from opticstream.cli.oct import oct_cli
-from opticstream.cli.setup_common import default_zarr_config
+from opticstream.config.constants import DANDI_API_TOKEN_BLOCK_NAME
+from opticstream.cli.setup_common import default_zarr_config, load_dandi_api_key
 from opticstream.config.psoct_scan_config import get_psoct_scan_config_block_name
 from opticstream.config.psoct_scan_config import PSOCTScanConfig
 from opticstream.state.oct_project_state import ensure_lock
@@ -122,7 +122,7 @@ def setup(
     grid_size_x_tilted: int = 1,
     grid_size_y: int = 1,
     grid_size_y_tilted: int | None = None,
-    dandi: str | None = None,
+    dandi: str | None = DANDI_API_TOKEN_BLOCK_NAME,
     dandi_path: Path | None = None,
     archive_path: Path | None = None,
     interpolation: Literal["wavelength", "phase_calibration"] | None = None,
@@ -148,7 +148,8 @@ def setup(
     grid_size_y_tilted
         Tiles per batch for tilted mosaics; unset uses ``grid_size_y``.
     dandi
-        Name of the Prefect Secret block holding the DANDI API key.
+        Name of the Prefect Secret block holding the DANDI API key (default
+        ``dandi-api-key``; ``--dandi ""`` leaves it unset).
     dandi_path
         Local dandiset path (``dandiset_path``).
     archive_path
@@ -216,7 +217,7 @@ def setup(
         mask_threshold_normal=_DEFAULT_MASK_NORMAL,
         mask_threshold_tilted=_DEFAULT_MASK_TILTED,
         dandiset_path=dandi_path,
-        dandi_api_key=Secret.load(dandi) if dandi else None,
+        dandi_api_key=load_dandi_api_key(dandi),
         archive_path=archive_path,
         zarr_config=default_zarr_config(),
     )
