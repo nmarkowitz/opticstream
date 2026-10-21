@@ -133,6 +133,7 @@ def setup(
     dphase_file: Path | None = None,
     acq_mosaic_map: str | None = None,
     filename_pattern: str | None = None,
+    body_part_details: str | None = None,
 ) -> None:
     """
     Create or update the PSOCTScanConfig block for a project.
@@ -176,6 +177,9 @@ def setup(
         optional ``{slice}``, ``{acq}``, ``{subject}``, ``{modality}``,
         ``{extension}``. Quote it in the shell, e.g.
         ``'sub-{subject}_slice-{slice}_tile-{image}_acq-{acq}_{modality}.nii'``.
+    body_part_details
+        Region imaged, written as ``BodyPartDetails`` in the BIDS sidecars
+        (``json_params``); unset uses the JSONParams default.
     """
     register_block_type()
     ensure_lock(project_name)
@@ -209,11 +213,16 @@ def setup(
     if dspphase_file is not None:
         processing["phase_calibration_dispersion"] = True
 
+    json_params: dict = {}
+    if body_part_details is not None:
+        json_params["BodyPartDetails"] = body_part_details
+
     scan_config = PSOCTScanConfig(
         project_name=project_name if project_name else Path("."),
         project_base_path=project_base_path if project_base_path else Path("."),
         acquisition=acquisition,
         processing=processing,
+        json_params=json_params,
         mask_threshold_normal=_DEFAULT_MASK_NORMAL,
         mask_threshold_tilted=_DEFAULT_MASK_TILTED,
         dandiset_path=dandi_path,
