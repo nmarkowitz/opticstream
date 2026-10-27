@@ -1,7 +1,5 @@
-"""filenames.csv cross-check, reused-number guard, `ops oct progress` and `ops oct run`."""
-import os
+"""filenames.csv is never read, reused-number guard, `ops oct progress` and `ops oct run`."""
 import sys
-import time
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -20,14 +18,8 @@ from opticstream.state.oct_project_state import (
     OCTSliceStateView,
     ProcessingState,
 )
-from opticstream.utils.acquisition_csv import (
-    AcquisitionCsvChecker,
-    find_mismatches,
-    read_acquisition_rows,
-)
 from opticstream.utils.acquisition_sequence import AcquisitionSequence
 
-HEADER = "rawname,descname,number,slice,acq,tile,datetime,json\n"
 MAP = {"normal0deg": 1, "tilted15deg": 2}
 
 
@@ -42,76 +34,29 @@ def config(normal=2, tilted=1, rows=2, save_volume=False):
     )
 
 
-def csv_rows(rows):
-    """CSV text for (number, slice, acq, tile) tuples."""
-    lines = [HEADER]
-    for number, slice_id, acq, tile in rows:
-        raw = f"spectral_{number:04d}.nii"
-        lines.append(f"{raw},desc_{number},{number},{slice_id},{acq},{tile},"
-                     "2026-10-14T15:00:00Z,scan.json\n")
-    return "".join(lines)
-
-
-def matching_rows(slices=2):
-    out, number = [], 1
-    for slice_id in range(1, slices + 1):
-        for acq, count in (("normal0deg", 4), ("tilted15deg", 2)):
-            for tile in range(1, count + 1):
-                out.append((number, slice_id, acq, tile))
-                number += 1
-    return out
-
-
-class AcquisitionCsvTests(unittest.TestCase):
-    def test_matching_csv_has_no_mismatches(self):
+class FilenamesCsvTests(unittest.TestCase):
+    def test_watcher_never_opens_filenames_csv(self):
         with TemporaryDirectory() as folder:
-            path = Path(folder) / "filenames.csv"
-            path.write_text(csv_rows(matching_rows()), encoding="utf-8")
-            rows = read_acquisition_rows(path)
-            self.assertEqual(len(rows), 12)
-            self.assertEqual(find_mismatches(rows, AcquisitionSequence(config()), MAP), [])
-
-    def test_tilted_count_off_by_one_is_reported(self):
-        # Acquisition thinks N2 = 3, so tile 7 (slice 2 normal 1 here) is tilted tile 3 there.
-        rows = matching_rows(1)[:6] + [(7, 1, "tilted15deg", 3)]
-        with TemporaryDirectory() as folder:
-            path = Path(folder) / "filenames.csv"
-            path.write_text(csv_rows(rows), encoding="utf-8")
-            messages = find_mismatches(read_acquisition_rows(path),
-                                       AcquisitionSequence(config()), MAP)
-        self.assertEqual(len(messages), 1)
-        self.assertIn("spectral_0007.nii", messages[0])
-        self.assertIn("slice 2 mosaic 1 tile 1", messages[0])
-
-    def test_processed_row_with_same_number_is_checked_once(self):
-        text = csv_rows([(1, 1, "tilted15deg", 1)])
-        text += "spectral_0001_processed.nii,d,1,1,tilted15deg,1,x,y\n"
-        with TemporaryDirectory() as folder:
-            path = Path(folder) / "filenames.csv"
-            path.write_text(text, encoding="utf-8")
-            messages = find_mismatches(read_acquisition_rows(path),
-                                       AcquisitionSequence(config()), MAP)
-        self.assertEqual(len(messages), 1)
-
-    def test_unknown_label_and_legacy_rows(self):
-        with TemporaryDirectory() as folder:
-            path = Path(folder) / "filenames.csv"
-            path.write_text(csv_rows([(1, 1, "normal5deg", 1)]), encoding="utf-8")
-            messages = find_mismatches(read_acquisition_rows(path),
-                                       AcquisitionSequence(config()), MAP)
-            self.assertIn("normal5deg", messages[0])
-            path.write_text("filename,datetime,json\nspectral_0001.nii,x,y\n", encoding="utf-8")
-            self.assertEqual(read_acquisition_rows(path), [])
-
-    def test_checker_warns_once_and_tolerates_missing_csv(self):
-        with TemporaryDirectory() as folder:
-            checker = AcquisitionCsvChecker(Path(folder), AcquisitionSequence(config()), MAP)
-            self.assertEqual(checker.check(), [])
             (Path(folder) / "filenames.csv").write_text(
-                csv_rows([(1, 1, "tilted15deg", 1)]), encoding="utf-8")
-            self.assertEqual(len(checker.check()), 1)
-            os.utime(Path(folder) / "filenames.csv", (time.time() + 5, time.time() + 5))
-            self.assertEqual(checker.check(), [])
+                "rawname,descname,number,slice,acq,tile,datetime,json\n", encoding="utf-8")
+            for number in (1, 2):
+                (Path(folder) / f"spectral_{number:04d}.nii").write_bytes(b"\0" * 1024)
+            service = ReusedNumberGuardTests.service(None, folder)
+            real_open, real_path_open = open, Path.open
+            opened = []
+
+            def record_open(file, *args, **kwargs):
+                opened.append(Path(file).name)
+                return real_open(file, *args, **kwargs)
+
+            def record_path_open(path, *args, **kwargs):
+                opened.append(path.name)
+                return real_path_open(path, *args, **kwargs)
+
+            with patch("builtins.open", record_open), \
+                    patch.object(Path, "open", record_path_open):
+                service.discover_candidates()
+        self.assertNotIn("filenames.csv", opened)
 
 
 class ReusedNumberGuardTests(unittest.TestCase):

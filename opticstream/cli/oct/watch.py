@@ -30,7 +30,6 @@ from opticstream.utils.filename_utils import (
     extract_processed_index_from_filename,
     extract_spectral_index_from_filename,
 )
-from opticstream.utils.acquisition_csv import AcquisitionCsvChecker
 from opticstream.utils.acquisition_sequence import AcquisitionSequence, start_sequence
 from opticstream.utils.oct_input_naming import compile_pattern, pattern_names_mosaic
 from opticstream.utils.polling_watcher import PollingStableWatcher
@@ -230,14 +229,8 @@ class OCTWatcherService:
         self.fixed_mosaic_slot = fixed_mosaic_slot
         # Continuous numbering: image numbers alone place tiles (see AcquisitionSequence).
         self.sequence = sequence
-        # filenames.csv only cross-checks continuous numbering; it never places tiles.
-        self.csv_checker = (
-            AcquisitionCsvChecker(
-                folder_path, sequence, scan_config.acquisition.acquisition_mosaic_map
-            )
-            if sequence is not None
-            else None
-        )
+        # The acquisition software's filenames.csv is never opened: it is rewritten during
+        # scanning, and a read could stop the acquisition software from reaching it.
         self._warned_unplaced: set[str] = set()
         self._reported_reuse: set[tuple[Any, float]] = set()
         self._warned_extra_batches: set[tuple[int, int]] = set()
@@ -290,8 +283,6 @@ class OCTWatcherService:
             return []
 
         logger.debug("Scanning folder: %s", self.folder_path)
-        if self.csv_checker is not None:
-            self.csv_checker.check()
 
         if self.scan_config.mosaics_per_slice == 3 and not getattr(self.scan_config.acquisition, "filename_pattern", None):
             candidates = self._discover_three_mosaic_candidates()

@@ -104,10 +104,10 @@ The acquisition software writes `filenames.csv` in its dataset folder, one row p
 tile: `rawname,descname,number,slice,acq,tile,datetime,json`. `descname` is the
 descriptive name from the acquisition's File Name Template (for example
 `sub-I58_slab-01_acq-normal0deg_tile-00001_slice-0001_OCT.nii`); no file with that
-name is written. The watcher still places tiles by number alone. It only compares
-each row with that placement and warns about rows that disagree, which happens when
-Tiles in Tiling 1/2 differ from the grid sizes or the two programs start at
-different slices. Keep this file when deleting spectral files.
+name is written. OpticStream never opens this file: the acquisition software rewrites it
+while scanning, and a read could stop it from reaching the file. Tiles are placed
+by number alone, so make sure Tiles in Tiling 1/2 match the grid sizes and both
+programs start at the same slice. Keep this file when deleting spectral files.
 
 A batch number beyond a mosaic's `grid_size_x` is never dispatched (it is logged
 and ignored), whatever the naming.
