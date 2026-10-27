@@ -49,7 +49,7 @@ def build_macro(
     directory_str = str(Path(directory).resolve())
     return (
         'run("Grid/Collection stitching", '
-        f'"type=[Grid: snake by columns] order=[Up & Right] '
+        f'"type=[Grid: snake by rows] order=[Left & Down] '
         f"grid_size_x={grid_size_x} grid_size_y={grid_size_y} "
         f"tile_overlap={tile_overlap} first_file_index_i={first_file_index} "
         f"directory={directory_str} file_names={file_template} "

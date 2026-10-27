@@ -26,8 +26,8 @@ from opticstream.data_processing.stitch.grid import Grid
 from opticstream.flows.psoct.utils import mosaic_position_in_slice
 
 # Acquisition traversal of every mosaic; matches acquisition_preview_flow.GRID_TYPE/ORDER.
-GRID_TYPE = "snake-by-columns"
-GRID_ORDER = "up-right"
+GRID_TYPE = "snake-by-rows"
+GRID_ORDER = "left-down"
 PIXEL_SIZE_UNITS = "mm"
 # Sidecar fields that are the same for every project.
 FIXED_FIELDS = {

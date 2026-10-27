@@ -33,8 +33,8 @@ MODALITIES = REQUIRED_MODALITIES + OPTIONAL_MODALITIES
 
 # linc-convert traversal of the acquisition grid: strips of grid_size_y tiles run
 # along columns, snaking, starting bottom-left. The same for every scanner.
-GRID_TYPE = "snake-by-columns"
-GRID_ORDER = "up-right"
+GRID_TYPE = "snake-by-rows"
+GRID_ORDER = "left-down"
 
 
 def preview_modalities(config):
