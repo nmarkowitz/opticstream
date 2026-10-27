@@ -89,6 +89,9 @@ def _acquisition_protocol(params, xstep: float, ystep: float, tilt: float | None
     )
     if tilt is not None:
         parts.append(f"acquired at mechanical tilt of {tilt:g} degrees")
+    parts.append(
+        f"tissue imaged was still on the tissue block and not sliced until after acquisition"
+    )
     return "; ".join(part for part in parts if part)
 
 
