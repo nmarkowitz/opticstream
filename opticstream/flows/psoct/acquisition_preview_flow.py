@@ -199,7 +199,8 @@ def tile_shape(path):
 def tile_config(config, files, shape, overlap, out, per_strip=None):
     """Write a linc-convert tile YAML for ``files`` (acquisition index -> path).
 
-    ``per_strip`` is the mosaic's tiles per strip (default: grid_size_y).
+    ``overlap`` is the (x, y) overlap as fractions. ``per_strip`` is the mosaic's
+    tiles per strip (default: grid_size_y).
 
     The full grid comes from linc-convert's generate_tile_config; entries are then
     limited to ``files`` (a single batch keeps the direction its strip has in the
@@ -230,20 +231,27 @@ def tile_config(config, files, shape, overlap, out, per_strip=None):
 @task
 def stitch_preview_modality(config: PSOCTScanConfigModel, files: dict[int, Path],
                             modality: str, output: Path, batch_id: int | None = None,
-                            per_strip: int | None = None) -> Path:
+                            per_strip: int | None = None,
+                            overlap: tuple[float, float] | None = None) -> Path:
     """Stitch acquisition tiles in place with linc-convert generate_tile_config + mosaic2d.
 
     mosaic2d writes only the ``output`` JPEG (no NIfTI). Orientation is coloured by
     angle with a colour wheel, read in degrees; radian maps
     (acquisition.orientation_units) are converted by mosaic2d. Non-NIfTI tiles are
     copied to a scratch NIfTI first, since mosaic2d reads them differently.
+    ``overlap`` is the mosaic's (x, y) tile overlap in percent (default: the
+    normal-illumination overlap).
     """
     from opticstream.data_processing.qc.convert_image import load_data
     from linc_convert.modalities.psoct.mosaic import mosaic2d
 
-    overlap = config.acquisition.tile_overlap / 100.0
-    if not 0 <= overlap < 1:
-        raise ValueError("Preview tile_overlap must be a percentage in [0, 100)")
+    acq = config.acquisition
+    if overlap is None:
+        overlap = (acq.tile_overlap_x_normal, acq.tile_overlap_y_normal)
+    if not all(0 <= value < 100 for value in overlap):
+        raise ValueError(f"Preview tile overlap must be percentages in [0, 100): {overlap}")
+    # mosaic2d reads floats as fractions and ints as pixels, so no overlap is int 0.
+    overlap = tuple(value / 100.0 if value else 0 for value in overlap)
     output.parent.mkdir(parents=True, exist_ok=True)
     shapes = {index: tile_shape(path) for index, path in files.items()}
     shape = next(iter(shapes.values()))
@@ -267,7 +275,7 @@ def stitch_preview_modality(config: PSOCTScanConfigModel, files: dict[int, Path]
         mosaic2d(
             tile_info_file=str(spec),
             jpeg_output=str(output),
-            tile_overlap=overlap if overlap else 0,
+            tile_overlap=overlap,
             circular_mean=orientation,
             angle_to_rgb=orientation,
             angle_units="rad" if config.acquisition.orientation_units == "radians" else "deg",
@@ -287,12 +295,13 @@ def run_preview(config, mosaic_ident, input_dir, acquisition, batch_id=None, *, 
     progress = read_progress(progress_file, signature)
     modalities = list(files)
     outputs = {m: preview_path(config, mosaic_ident, batch_id, f"{m}.jpg") for m in modalities}
-    per_strip = mosaic_context_from_ident(mosaic_ident, config).grid_size_y(config)
+    context = mosaic_context_from_ident(mosaic_ident, config)
+    per_strip = context.grid_size_y(config)
     for modality in modalities:
         output = outputs[modality]
         if modality not in progress["stitched"] or not output.exists():
             stitch_preview_modality(config, files[modality], modality, output, batch_id,
-                                    per_strip=per_strip)
+                                    per_strip=per_strip, overlap=context.tile_overlap(config))
             if fingerprint(config, files) != signature:
                 raise RuntimeError("Acquisition files changed while stitching; wait for stability and retry")
             if modality not in progress["stitched"]:

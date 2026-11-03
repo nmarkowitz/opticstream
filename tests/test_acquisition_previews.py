@@ -22,7 +22,8 @@ SHORT_LABELS = {m: m for m in ("spectral", "aip", "mip", "ori", "ret", "surf")}
 def config(root, pattern="{modality}_{image}.nii"):
     return SimpleNamespace(project_base_path=Path(root) / "out", mosaics_per_slice=2,
         acquisition=PSOCTAcquisitionParams(grid_size_y=2, grid_size_x_normal=2,
-            grid_size_x_tilted=3, tile_overlap=0, filename_pattern=pattern,
+            grid_size_x_tilted=3, tile_overlap_x_normal=0, tile_overlap_y_normal=0,
+            tile_overlap_x_tilted=0, tile_overlap_y_tilted=0, filename_pattern=pattern,
             filename_modality_map=dict(SHORT_LABELS)))
 
 
@@ -112,8 +113,23 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(
             PSOCTScanConfigModel.model_validate(legacy).acquisition.orientation_units, "degrees")
 
+    def test_single_tile_overlap_becomes_normal_overlap(self):
+        legacy = dict(grid_size_y=2, grid_size_x_normal=2, grid_size_x_tilted=2, tile_overlap=15)
+        acq = PSOCTAcquisitionParams.model_validate(legacy)
+        self.assertEqual((acq.tile_overlap_x_normal, acq.tile_overlap_y_normal), (15, 15))
+        self.assertEqual((acq.tile_overlap_x_tilted, acq.tile_overlap_y_tilted), (42, 20))
+
+    def test_stitch_passes_xy_overlap_fractions(self):
+        from linc_convert.modalities.psoct import mosaic as linc_mosaic
+        self.create_tiles()
+        files = preview.expected_tiles(self.cfg, self.ident, self.root, "normal")
+        output = self.root / "stitched" / "aip.jpg"
+        with patch.object(linc_mosaic, "mosaic2d", wraps=linc_mosaic.mosaic2d) as mosaic2d:
+            preview.stitch_preview_modality.fn(self.cfg, files["aip"], "aip", output,
+                                               overlap=(42, 0))
+        self.assertEqual(mosaic2d.call_args.kwargs["tile_overlap"], (0.42, 0))
+
     def layout(self, files):
-        self.cfg.acquisition.tile_overlap = 20
         with TemporaryDirectory() as scratch:
             out = preview.tile_config(self.cfg, files, (10, 20), .2, Path(scratch) / "tiles.yaml")
             import yaml
@@ -130,13 +146,16 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(list(preview.expected_tiles(self.cfg, self.ident, self.root, "n", 2)["aip"]),
                          [2, 3])
         self.create_tiles(9)
-        def stitch(cfg, files, modality, output, batch_id, per_strip=None):
+        def stitch(cfg, files, modality, output, batch_id, per_strip=None, overlap=None):
             output.parent.mkdir(parents=True, exist_ok=True)
             output.write_bytes(b"jpeg")
         with patch.object(preview, "stitch_preview_modality", side_effect=stitch) as stitched, \
              patch.object(preview, "slack_notifications_enabled", return_value=False):
+            self.cfg.acquisition.tile_overlap_x_tilted = 42
             preview.run_preview(self.cfg, tilted, self.root, "t")
         self.assertEqual({c.kwargs["per_strip"] for c in stitched.call_args_list}, {3})
+        # Tilted mosaics stitch with their own (x, y) overlap.
+        self.assertEqual({c.kwargs["overlap"] for c in stitched.call_args_list}, {(42, 0)})
         # 3 strips of 3 tiles: tile 4 starts the second strip.
         files = {i: Path(f"/data/image_{i + 1}.nii") for i in range(9)}
         with TemporaryDirectory() as scratch:
@@ -192,7 +211,7 @@ class PreviewTests(unittest.TestCase):
     @patch.object(preview, "slack_notifications_enabled", return_value=False)
     def test_checkpoint_resume_then_slack(self, slack):
         self.create_tiles()
-        def stitch(cfg, files, modality, output, batch_id, per_strip=None):
+        def stitch(cfg, files, modality, output, batch_id, per_strip=None, overlap=None):
             output.parent.mkdir(parents=True, exist_ok=True)
             output.write_bytes(b"jpeg")
         with patch.object(preview, "stitch_preview_modality", side_effect=stitch) as stitch_mock, \
@@ -212,7 +231,7 @@ class PreviewTests(unittest.TestCase):
     @patch.object(preview, "slack_notifications_enabled", return_value=True)
     def test_failed_upload_retries_only_missing_modalities(self, slack):
         self.create_tiles()
-        def stitch(cfg, files, modality, output, batch_id, per_strip=None):
+        def stitch(cfg, files, modality, output, batch_id, per_strip=None, overlap=None):
             output.parent.mkdir(parents=True, exist_ok=True)
             output.write_bytes(b"jpeg")
         with patch.object(preview, "stitch_preview_modality", side_effect=stitch) as stitched, \
@@ -231,7 +250,7 @@ class PreviewTests(unittest.TestCase):
     @patch.object(preview, "slack_notifications_enabled", return_value=False)
     def test_outputs_in_slice_folder_named_by_mosaic(self, slack):
         self.create_tiles()
-        def stitch(cfg, files, modality, output, batch_id, per_strip=None):
+        def stitch(cfg, files, modality, output, batch_id, per_strip=None, overlap=None):
             output.parent.mkdir(parents=True, exist_ok=True)
             output.write_bytes(b"jpeg")
         folder = self.root / "out" / "slice-01" / "acquisition_previews"

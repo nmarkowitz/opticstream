@@ -93,6 +93,19 @@ class PSOCTAcquisitionParams(BaseModel):
         description="Units of acquisition-written orientation maps. Enface previews colour orientation in degrees; radians are converted by mosaic2d.",
     )
 
+    @model_validator(mode="before")
+    @classmethod
+    def split_tile_overlap(cls, value: Any) -> Any:
+        """Blocks saved with the single tile_overlap: it becomes the normal X/Y overlap."""
+        if not isinstance(value, dict) or "tile_overlap" not in value:
+            return value
+        value = dict(value)
+        overlap = value.pop("tile_overlap")
+        if overlap is not None:
+            value.setdefault("tile_overlap_x_normal", overlap)
+            value.setdefault("tile_overlap_y_normal", overlap)
+        return value
+
     @field_validator("filename_pattern", mode="before")
     @classmethod
     def rename_acquisition_placeholder(cls, value):
@@ -170,10 +183,29 @@ class PSOCTAcquisitionParams(BaseModel):
         ge=1,
         description="Number of pixels in the z-direction for tiles",
     )
-    tile_overlap: float = Field(
+    tile_overlap_x_normal: float = Field(
         default=20.0,
         ge=0.0,
-        description="Overlap between tiles in percentage (default: 20.0)",
+        lt=100.0,
+        description="Overlap between normal-illumination tiles along X (between batches), in percent",
+    )
+    tile_overlap_y_normal: float = Field(
+        default=20.0,
+        ge=0.0,
+        lt=100.0,
+        description="Overlap between normal-illumination tiles along Y (within a batch), in percent",
+    )
+    tile_overlap_x_tilted: float = Field(
+        default=42.0,
+        ge=0.0,
+        lt=100.0,
+        description="Overlap between tilted-illumination tiles along X (between batches), in percent",
+    )
+    tile_overlap_y_tilted: float = Field(
+        default=20.0,
+        ge=0.0,
+        lt=100.0,
+        description="Overlap between tilted-illumination tiles along Y (within a batch), in percent",
     )
     mechanical_tilt_deg: float = Field(
         default=0.0,

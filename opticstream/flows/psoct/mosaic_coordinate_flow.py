@@ -235,7 +235,8 @@ def process_stitching_coordinates(
         file_template=file_template,
         grid_size_x=ctx.grid_size_x(config),
         grid_size_y=ctx.grid_size_y(config),
-        tile_overlap=config.acquisition.tile_overlap,
+        # Fiji's grid stitcher takes one overlap; registration refines the positions.
+        tile_overlap=max(ctx.tile_overlap(config)),
         output_textfile_name=output_textfile_name,
     )
 

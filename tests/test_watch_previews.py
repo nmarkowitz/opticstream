@@ -19,7 +19,8 @@ def scan_config(root, pattern="{acq}_{modality}_{image}.nii"):
         project_base_path=Path(root) / "out",
         mosaics_per_slice=2,
         acquisition=PSOCTAcquisitionParams(
-            grid_size_y=2, grid_size_x_normal=2, grid_size_x_tilted=3, tile_overlap=0,
+            grid_size_y=2, grid_size_x_normal=2, grid_size_x_tilted=3, tile_overlap_x_normal=0, tile_overlap_y_normal=0,
+            tile_overlap_x_tilted=0, tile_overlap_y_tilted=0,
             acquisition_mosaic_map={"normal0deg": 1, "tilted15deg": 2},
             filename_pattern=pattern,
         ),

@@ -23,7 +23,8 @@ def config(root="/tmp", normal=3, tilted=2, rows=2, pattern="spectral_{image}.ni
         acquisition=PSOCTAcquisitionParams(
             grid_size_x_normal=normal, grid_size_x_tilted=tilted, grid_size_y=rows,
             grid_size_y_tilted=rows_tilted,
-            tile_overlap=0, filename_pattern=pattern,
+            tile_overlap_x_normal=0, tile_overlap_y_normal=0,
+            tile_overlap_x_tilted=0, tile_overlap_y_tilted=0, filename_pattern=pattern,
             acquisition_mosaic_map={"normal0deg": 1, "tilted15deg": 2},
             # Short labels (img_1_aip.nii); the default map uses processed_* labels.
             filename_modality_map={m: m for m in ("spectral", "aip", "mip", "ori", "ret", "surf")}),

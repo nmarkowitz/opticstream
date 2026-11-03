@@ -45,15 +45,15 @@ taken snake-by-columns, up-right, the same order the stitcher and the enface
 previews assume:
 
 ```
-xstep = tile_size_x × (1 − tile_overlap/100) × PixelSize[0]
-ystep = tile_size_y × (1 − tile_overlap/100) × PixelSize[1]
+xstep = tile_size_x × (1 − tile_overlap_x/100) × PixelSize[0]
+ystep = tile_size_y × (1 − tile_overlap_y/100) × PixelSize[1]
 tx = column × xstep
 ty = row    × ystep
 ```
 
 Here `column` is the batch (0-based) and `row` is the grid row counted from the
 top (0-based), so tile 1 sits in the bottom row. Normal and tilted mosaics use
-their own `grid_size_*` and `tile_size_x_*`. The values are nominal: they
+their own `grid_size_*`, `tile_size_x_*` and `tile_overlap_{x,y}_*`. The values are nominal: they
 assume perfect stage steps and are not the stitched positions.
 
 ## Switches (Prefect Variables)

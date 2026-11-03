@@ -28,7 +28,7 @@ def scan_config(root="/tmp"):
         archive_path=Path(root) / "archive",
         acquisition=PSOCTAcquisitionParams(
             grid_size_x_normal=3, grid_size_x_tilted=2, grid_size_y=2, grid_size_y_tilted=3,
-            tile_size_x_normal=350, tile_size_x_tilted=200, tile_size_y=350, tile_overlap=20.0),
+            tile_size_x_normal=350, tile_size_x_tilted=200, tile_size_y=350),
         zarr_config=ZarrConfig(),
     )
 
@@ -82,8 +82,8 @@ class TileSidecarTests(unittest.TestCase):
             "custom system; acquisition was performed in a snake-by-columns pattern ordered "
             "up-right; acquisition was performed with a 2.8mm step size in X direction and "
             "2.8mm step size in Y direction")
-        # Tilted tiles are 200 px wide: 200 x 0.8 x 0.01 mm.
-        self.assertIn("1.6mm step size in X direction and 2.8mm step size in Y", tilted)
+        # Tilted tiles are 200 px wide with 42% X overlap: 200 x 0.58 x 0.01 mm.
+        self.assertIn("1.16mm step size in X direction and 2.8mm step size in Y", tilted)
 
     def test_mechanical_tilt_line_only_for_second_mosaic(self):
         cfg = scan_config()
@@ -118,9 +118,9 @@ class TileSidecarTests(unittest.TestCase):
 
     def test_tilted_mosaic_uses_tilted_geometry(self):
         cfg = scan_config()
-        # Tilted: 3 rows per column, 200 px wide tiles -> x step 1.6 mm, y step 2.8 mm.
+        # Tilted: 3 rows per column, 200 px wide tiles, 42% X overlap -> x step 1.16 mm, y step 2.8 mm.
         matrix = bids_sidecar.tile_sidecar(cfg, context(2), 4)["ChunkTransformationMatrix"]
-        self.assertEqual(matrix, [[1, 0, 1.6], [0, 1, 0.0], [0, 0, 1]])
+        self.assertEqual(matrix, [[1, 0, 1.16], [0, 1, 0.0], [0, 0, 1]])
         first = bids_sidecar.tile_sidecar(cfg, context(2), 1)["ChunkTransformationMatrix"]
         self.assertEqual(first[1][2], 5.6)
 
@@ -134,7 +134,7 @@ class TileSidecarTests(unittest.TestCase):
         self.assertEqual((normal["XPixelNumber"], normal["YPixelNumber"]), (350, 350))
         self.assertEqual((normal["GridNumRows"], normal["GridNumCols"]), (2, 3))
         self.assertEqual(normal["MechanicalTilt"], "0 degrees")
-        self.assertEqual(tilted["XStepSize"], "1.6 mm")
+        self.assertEqual(tilted["XStepSize"], "1.16 mm")
         self.assertEqual(tilted["XPixelNumber"], 200)
         self.assertEqual((tilted["GridNumRows"], tilted["GridNumCols"]), (3, 2))
         self.assertEqual(tilted["MechanicalTilt"], "12.5 degrees")

@@ -64,13 +64,13 @@ def tile_step_mm(config, mosaic_context) -> tuple[float, float]:
     """Nominal [x, y] distance between neighbouring tiles of this mosaic, in millimetres.
 
     One step is tile size x (1 - overlap) x pixel size; tilted mosaics use their own
-    tile width via ``mosaic_context``.
+    tile width and overlaps via ``mosaic_context``.
     """
     pixel_size = pixel_size_mm(config)
-    step = 1.0 - config.acquisition.tile_overlap / 100.0
+    overlap_x, overlap_y = mosaic_context.tile_overlap(config)
     return (
-        round(mosaic_context.tile_size_x(config) * step * pixel_size[0], 6),
-        round(mosaic_context.tile_size_y(config) * step * pixel_size[1], 6),
+        round(mosaic_context.tile_size_x(config) * (1.0 - overlap_x / 100.0) * pixel_size[0], 6),
+        round(mosaic_context.tile_size_y(config) * (1.0 - overlap_y / 100.0) * pixel_size[1], 6),
     )
 
 

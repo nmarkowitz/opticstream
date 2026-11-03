@@ -129,7 +129,9 @@ The grid traversal is fixed (`GRID_TYPE`/`GRID_ORDER` in
 `snake-by-columns` / `up-right`. Strips of `grid_size_y` tiles run along columns,
 starting at the bottom-left, and alternate strips reverse direction; batches
 advance along X. Individual images are not flipped. Coordinates use actual image
-dimensions and `acquisition.tile_overlap` (percentage). These are nominal grid QC
+dimensions and the mosaic's overlaps in percent: `acquisition.tile_overlap_x_normal`/
+`tile_overlap_y_normal` for normal mosaics and `tile_overlap_x_tilted`/
+`tile_overlap_y_tilted` for tilted ones (X is between batches, Y within a batch). These are nominal grid QC
 previews, not image-registered/Fiji-optimized mosaics. Inspect alignment against a
 known acquisition before relying on the preview geometry.
 

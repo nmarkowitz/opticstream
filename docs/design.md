@@ -870,7 +870,7 @@ Project-level parameters define the structure and configuration of a processing 
 * **`project_base_path`**: Base filesystem path for project data
 * **`grid_size_x_normal/grid_size_x_tilted`**: Number of batches (columns) per mosaic - determines how tiles are organized for MATLAB batch processing
 * **`grid_size_y`**: Number of tiles per batch (rows) - determines batch size for MATLAB processing
-* **`tile_overlap`**: Overlap between tiles in pixels (default: 20.0)
+* **`tile_overlap_x_normal`**, **`tile_overlap_y_normal`**, **`tile_overlap_x_tilted`**, **`tile_overlap_y_tilted`**: Overlap between tiles in percent along X (between batches) and Y (within a batch) for each illumination (defaults: 20, 20, 42, 20). Blocks saved with the single `tile_overlap` use it for the normal overlaps.
 * **`mask_threshold_normal`**: Threshold for mask generation and coordinate processing for normal illumination (default: 60.0)
 * **`mask_threshold_tilted`**: Threshold for mask generation and coordinate processing for tilted illumination (default: 55.0)
 * **`scan_resolution_3d`**: Scan resolution for 3D volumes [x, y, z] in millimeters (default: [0.01, 0.01, 0.0025])

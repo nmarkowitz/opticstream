@@ -29,7 +29,8 @@ def config(normal=2, tilted=1, rows=2, save_volume=False):
         mosaics_per_slice=2,
         acquisition=PSOCTAcquisitionParams(
             grid_size_x_normal=normal, grid_size_x_tilted=tilted, grid_size_y=rows,
-            tile_overlap=0, acquisition_mosaic_map=MAP),
+            tile_overlap_x_normal=0, tile_overlap_y_normal=0,
+            tile_overlap_x_tilted=0, tile_overlap_y_tilted=0, acquisition_mosaic_map=MAP),
         processing=SimpleNamespace(save_volume_outputs=save_volume),
     )
 

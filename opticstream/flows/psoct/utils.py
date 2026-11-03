@@ -386,6 +386,13 @@ class MosaicContext(BaseModel):
     def tile_size_y(self, config: PSOCTScanConfigModel) -> int:
         return config.acquisition.tile_size_y
 
+    def tile_overlap(self, config: PSOCTScanConfigModel) -> tuple[float, float]:
+        """(X, Y) overlap between neighbouring tiles of this mosaic, in percent."""
+        acq = config.acquisition
+        if self.is_normal_config:
+            return acq.tile_overlap_x_normal, acq.tile_overlap_y_normal
+        return acq.tile_overlap_x_tilted, acq.tile_overlap_y_tilted
+
     def mask_threshold(self, config: PSOCTScanConfigModel) -> float:
         return (
             config.mask_threshold_normal

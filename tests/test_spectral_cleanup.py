@@ -16,11 +16,12 @@ def config(root, pattern="{modality}_{image}.nii", delete=True):
     return SimpleNamespace(project_name="test", project_base_path=Path(root) / "out",
         mosaics_per_slice=2, delete_spectral_after_previews=delete, archive_path=None,
         acquisition=PSOCTAcquisitionParams(grid_size_y=2, grid_size_x_normal=2,
-            grid_size_x_tilted=3, tile_overlap=0, filename_pattern=pattern,
+            grid_size_x_tilted=3, tile_overlap_x_normal=0, tile_overlap_y_normal=0,
+            tile_overlap_x_tilted=0, tile_overlap_y_tilted=0, filename_pattern=pattern,
             filename_modality_map={m: m for m in ("spectral", "aip", "mip", "ori", "ret")}))
 
 
-def fake_stitch(cfg, files, modality, output, batch_id, per_strip=None):
+def fake_stitch(cfg, files, modality, output, batch_id, per_strip=None, overlap=None):
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_bytes(b"jpeg")
 
