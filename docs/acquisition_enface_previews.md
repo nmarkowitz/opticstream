@@ -165,6 +165,37 @@ until Slack is enabled. Successful modality uploads are checkpointed; failures
 retry after another stability interval. Slack delivery is not exactly-once: a crash
 after Slack accepts an upload but before the checkpoint is saved can duplicate it.
 
+## Deleting raw spectral files after previews
+
+With the block's `delete_spectral_after_previews` set to true (default false), the
+slice's spectral files are deleted by `delete-slice-spectral` once both:
+
+- the full-acquisition preview has finished for every mosaic of the slice, and
+- when `archive_path` is set, every tile of the slice is archived: each tile's archive
+  copy (named by `archive_tile_name_format`) has its `.sha256`, which is written once
+  the gzip is complete, and no batch of the slice is being archived again.
+
+The archive check counts tiles rather than batches, so slices batched under an earlier
+grid setting still qualify.
+
+The flow runs after each finished `preview-enface-acquisition` and after each batch
+archive, so whichever finishes last deletes the files. For a slice with two mosaics
+nothing is deleted after mosaic 1; both mosaics' spectral files go once mosaic 2's
+preview and the slice's last archive are done. Batch previews do not count.
+
+A finished preview is one that stitched every modality and, when Slack is enabled,
+uploaded them. It records its input folder, acquisition label and image range in
+`mosaic_NNN_progress.json`, and the deletion removes only files in those ranges that
+`filename_modality_map` maps to `spectral`. Enface maps and every other file are kept.
+A failed deletion is logged and does not fail the preview or archive. Rerun
+`delete-slice-spectral` (registered by `oct serve all`) with the project's config and
+the slice id to retry, or for slices finished before the switch was turned on;
+running it again is safe.
+
+MATLAB processing and DANDI uploads read the same spectral files (uploads read the
+archived copies) and are not checked, so enable this only when MATLAB processing is
+off or has already finished.
+
 `matlab_processing_enabled` does not gate these non-MATLAB flows. Restart the
 watcher after editing block fields. A project-state reset does not erase preview
 checkpoints; to deliberately resend, delete or move that scope's `*_progress.json`

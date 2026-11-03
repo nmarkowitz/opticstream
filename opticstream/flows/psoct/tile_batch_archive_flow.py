@@ -250,6 +250,16 @@ def archive_tile_batch_flow(
         ),
         force_rerun=force_rerun,
     )
+    if config.delete_spectral_after_previews:
+        # The slice's spectral files go once its previews and every batch archive are
+        # done; this archive may be the last of them.
+        from opticstream.flows.psoct.spectral_cleanup_flow import delete_slice_spectral
+
+        try:
+            delete_slice_spectral(config=config, slice_id=batch_id.slice_id)
+        except Exception:
+            get_run_logger().exception("Deleting spectral files of slice %s failed",
+                                       batch_id.slice_id)
 
 
 @flow

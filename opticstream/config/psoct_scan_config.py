@@ -460,6 +460,16 @@ class PSOCTScanConfigModel(BaseModel):
         ),
     )
 
+    delete_spectral_after_previews: bool = Field(
+        default=False,
+        description=(
+            "Delete a slice's raw spectral tiles once the acquisition enface preview "
+            "(preview-enface-acquisition) has finished for every mosaic of the slice and, "
+            "when archive_path is set, every batch of the slice is archived. MATLAB "
+            "processing and DANDI uploads are not waited for. Enface maps are kept."
+        ),
+    )
+
     dandiset_path: Path | None = Field(
         default=None,
         description=(
