@@ -495,10 +495,12 @@ class PSOCTScanConfigModel(BaseModel):
     delete_spectral_after_previews: bool = Field(
         default=False,
         description=(
-            "Delete a slice's raw spectral tiles once the acquisition enface preview "
-            "(preview-enface-acquisition) has finished for every mosaic of the slice and, "
-            "when archive_path is set, every batch of the slice is archived. MATLAB "
-            "processing and DANDI uploads are not waited for. Enface maps are kept."
+            "Delete a slice's raw spectral tiles as the slice's last operation: once the "
+            "acquisition enface preview has finished for every mosaic, every archive, "
+            "MATLAB processing, stitching, registration and DANDI upload this block "
+            "enables is done for the slice, and no flow run for the slice is still "
+            "active. Checked every 5 minutes by sweep-spectral-cleanup (served by "
+            "`ops oct serve all <project>`). Enface maps are kept."
         ),
     )
 

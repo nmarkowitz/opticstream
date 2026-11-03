@@ -16,7 +16,6 @@ import time
 import nibabel as nib
 import numpy as np
 from prefect import flow, task
-from prefect.logging import get_run_logger
 import yaml
 
 from opticstream.config.psoct_scan_config import PSOCTScanConfigModel
@@ -342,20 +341,12 @@ def preview_enface_batch(config: PSOCTScanConfigModel, mosaic_ident: OCTMosaicId
 @flow(name="preview-enface-acquisition")
 def preview_enface_acquisition(config: PSOCTScanConfigModel, mosaic_ident: OCTMosaicId,
                                 input_dir: Path, acquisition: str, image_offset: int = 0):
-    outputs = run_preview(config, mosaic_ident, input_dir, acquisition,
-                          image_offset=image_offset)
-    if config.delete_spectral_after_previews:
-        # Imported here: spectral_cleanup_flow imports this module.
-        from opticstream.flows.psoct.spectral_cleanup_flow import delete_slice_spectral
-        try:
-            delete_slice_spectral(config=config, slice_id=mosaic_ident.slice_id)
-        except Exception:
-            get_run_logger().exception("Deleting spectral files of slice %s failed",
-                                       mosaic_ident.slice_id)
-    return outputs
+    # Spectral files are deleted later by sweep-spectral-cleanup, once everything
+    # else for the slice is done.
+    return run_preview(config, mosaic_ident, input_dir, acquisition,
+                       image_offset=image_offset)
 
 
 def to_deployment(*, deployment_name="local", extra_tags=()):
-    from opticstream.flows.psoct.spectral_cleanup_flow import delete_slice_spectral
     return [f.to_deployment(name=deployment_name, tags=["acquisition-preview", *extra_tags], concurrency_limit=1)
-            for f in (preview_enface_batch, preview_enface_acquisition, delete_slice_spectral)]
+            for f in (preview_enface_batch, preview_enface_acquisition)]

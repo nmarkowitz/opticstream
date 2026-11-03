@@ -168,36 +168,58 @@ until Slack is enabled. Successful modality uploads are checkpointed; failures
 retry after another stability interval. Slack delivery is not exactly-once: a crash
 after Slack accepts an upload but before the checkpoint is saved can duplicate it.
 
-## Deleting raw spectral files after previews
+## Deleting raw spectral files (always last)
 
-With the block's `delete_spectral_after_previews` set to true (default false), the
-slice's spectral files are deleted by `delete-slice-spectral` once both:
+With the block's `delete_spectral_after_previews` set to true (default false), a
+slice's spectral files are deleted as the slice's **last** operation.
+`sweep-spectral-cleanup` checks every 5 minutes. `ops oct serve all <project>` (and
+`ops oct run`) serve it; with `all` instead of a project only the manual flow is served.
+It deletes a slice's files only when all of these hold:
 
-- the full-acquisition preview has finished for every mosaic of the slice, and
-- when `archive_path` is set, every tile of the slice is archived: each tile's archive
-  copy (named by `archive_tile_name_format`) has its `.sha256`, which is written once
-  the gzip is complete, and no batch of the slice is being archived again.
+1. **Previews.** The full-acquisition preview has finished for every mosaic of the
+   slice. Batch previews do not count.
+2. **Archive.** When `archive_path` is set, every tile of the slice has its archive
+   copy (named by `archive_tile_name_format`) with its `.sha256`, which is written
+   once the gzip is complete. Tiles are counted rather than batches, so slices batched
+   under an earlier grid setting still qualify.
+3. **State milestones.** Every milestone of the slice, its mosaics and its batches that
+   the block enables is done, and nothing in the slice's state is running or failed:
 
-The archive check counts tiles rather than batches, so slices batched under an earlier
-grid setting still qualify.
+   | Enabled by | Milestones |
+   |---|---|
+   | `archive_path` | batch `archived`, raw-tile DANDI upload (`uploaded`) |
+   | `matlab_processing_enabled` | batch `enface_processed` and completed; mosaic `enface_stitched`, `enface_uploaded` and completed; slice `registered` and completed |
+   | MATLAB + `save_complex_outputs` + `archive_path`, spectral input | batch `complex_uploaded` |
+   | MATLAB + `save_volume_outputs` + `stitch_3d_volumes` | mosaic `volume_stitched`, `volume_uploaded` |
 
-The flow runs after each finished `preview-enface-acquisition` and after each batch
-archive, so whichever finishes last deletes the files. For a slice with two mosaics
-nothing is deleted after mosaic 1; both mosaics' spectral files go once mosaic 2's
-preview and the slice's last archive are done. Batch previews do not count.
+4. **No activity.** No Prefect flow run whose parameters refer to the slice is
+   scheduled, pending, running, paused or cancelling, or ended in the last 2 minutes.
+   Parameters refer to the slice when they hold an ident or payload with its
+   `project_name` and `slice_id`. The 2 minutes give events emitted at the end of a
+   run time to create the runs they trigger.
 
-A finished preview is one that stitched every modality and, when Slack is enabled,
-uploaded them. It records its input folder, acquisition label and image range in
-`mosaic_NNN_progress.json`, and the deletion removes only files in those ranges that
-`filename_modality_map` maps to `spectral`. Enface maps and every other file are kept.
-A failed deletion is logged and does not fail the preview or archive. Rerun
-`delete-slice-spectral` (registered by `oct serve all`) with the project's config and
-the slice id to retry, or for slices finished before the switch was turned on;
-running it again is safe.
+Two rules keep deletion last as the pipeline grows:
 
-MATLAB processing and DANDI uploads read the same spectral files (uploads read the
-archived copies) and are not checked, so enable this only when MATLAB processing is
-off or has already finished.
+- **New state milestones block until given a rule.** Every boolean milestone field of
+  the batch, mosaic and slice state needs an entry in `MILESTONE_RULES`
+  (`flows/psoct/spectral_cleanup_flow.py`) saying which settings produce it. A field
+  without one blocks deletion, and `test_every_state_milestone_has_a_rule` fails.
+- **New flows are covered by the activity check.** Any flow taking the slice's
+  identifiers holds deletion off until it finishes, with or without a milestone.
+
+A DANDI upload switched off with the `dandi-uploads-enabled` Prefect Variable never
+sets its milestone, so the slice's spectral files are kept until uploads are turned
+back on and finish. A slice whose MATLAB processing failed is likewise kept until it
+is reprocessed.
+
+The deletion removes only the files `filename_modality_map` maps to `spectral` in the
+image ranges the previews recorded in `mosaic_NNN_progress.json`. Enface maps and
+every other file are kept. Afterwards
+`slice-NN/acquisition_previews/spectral_deleted.json` records the deletion, and the
+sweep skips that slice from then on. Each sweep logs why it is keeping each slice's
+files. To delete one slice by hand, run `delete-slice-spectral` with the project's
+config and the slice id. It makes the same checks, ignores the switch, and is safe to
+run again.
 
 `matlab_processing_enabled` does not gate these non-MATLAB flows. Restart the
 watcher after editing block fields. A project-state reset does not erase preview
