@@ -286,11 +286,13 @@ class PreviewTests(unittest.TestCase):
         files = preview.expected_tiles(self.cfg, self.ident, self.root, "normal")
         stitched = {}
         real_mosaic2d = linc_mosaic.mosaic2d
+        check = self.root / "check.nii"
 
-        def capture(*args, nifti_output, **kwargs):
-            # The stitched NIfTI lives only in a scratch dir; read it before cleanup.
-            real_mosaic2d(*args, nifti_output=nifti_output, **kwargs)
-            stitched["data"] = nib.load(nifti_output, mmap=False).get_fdata().squeeze()
+        def capture(*args, **kwargs):
+            # The flow asks for the JPEG only; also write a NIfTI here to check the layout.
+            stitched["kwargs"] = kwargs
+            real_mosaic2d(*args, nifti_output=str(check), **kwargs)
+            stitched["data"] = nib.load(check, mmap=False).get_fdata().squeeze()
 
         for modality in ("aip", "ori"):
             output = self.root / "stitched" / f"{modality}.jpg"
@@ -298,6 +300,11 @@ class PreviewTests(unittest.TestCase):
                 jpeg = preview.stitch_preview_modality.fn(self.cfg, files[modality], modality, output)
             self.assertEqual(jpeg, output)
             self.assertTrue(jpeg.is_file())
+            kwargs = stitched["kwargs"]
+            self.assertNotIn("nifti_output", kwargs)
+            self.assertEqual(kwargs["jpeg_output"], str(output))
+            self.assertEqual(kwargs["angle_to_rgb"], modality == "ori")
+            self.assertEqual(kwargs["angle_units"], "deg")
             # Only the JPEG is written next to the previews.
             self.assertEqual(sorted(p.name for p in output.parent.iterdir()),
                              sorted({"aip.jpg", modality + ".jpg"}))
@@ -309,6 +316,17 @@ class PreviewTests(unittest.TestCase):
             self.assertAlmostEqual(result[3, 3], 2, places=4)
             self.assertAlmostEqual(result[11, 3], 3, places=4)
             self.assertAlmostEqual(result[11, 9], 4, places=4)
+
+    def test_radian_orientation_read_as_radians(self):
+        from linc_convert.modalities.psoct import mosaic as linc_mosaic
+        self.cfg.acquisition.orientation_units = "radians"
+        self.create_tiles()
+        files = preview.expected_tiles(self.cfg, self.ident, self.root, "normal")
+        output = self.root / "stitched" / "ori.jpg"
+        with patch.object(linc_mosaic, "mosaic2d", wraps=linc_mosaic.mosaic2d) as mosaic2d:
+            preview.stitch_preview_modality.fn(self.cfg, files["ori"], "ori", output)
+        self.assertEqual(mosaic2d.call_args.kwargs["angle_units"], "rad")
+        self.assertTrue(output.is_file())
 
     def test_surf_previewed_only_when_mapped(self):
         self.assertIn("surf", preview.preview_modalities(self.cfg))

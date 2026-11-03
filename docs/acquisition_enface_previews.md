@@ -7,9 +7,9 @@ Two new Prefect flows call linc-convert `mosaic2d()` and send JPEG previews to S
 
 These consume AIP, MIP, orientation (`ori`) and retardance (`ret`) files written by
 the acquisition software, plus surface-finding (`surf`) maps when the project maps
-them, independently of spectral processing and MATLAB. Only JPEGs are written; the
-stitched NIfTI that mosaic2d produces is kept in a scratch folder and deleted. They
-do not set OpticStream processing/upload milestones. Preview images are not
+them, independently of spectral processing and MATLAB. mosaic2d writes only the
+JPEGs (no NIfTI), and those JPEGs are what is posted to Slack. Orientation is
+coloured by angle, with a colour wheel. They do not set OpticStream processing/upload milestones. Preview images are not
 uploaded to DANDI or LINC.
 
 These previews are the pipeline's Slack QC images. The pipeline's own stitched 2D
@@ -67,8 +67,9 @@ singleton trailing dimensions are supported. Every previewed modality (the four
 required ones, plus `surf` when mapped) must be present for every expected tile
 before a candidate is ready.
 
-Set `acquisition.orientation_units` to `radians` if the acquisition writes
-orientation in radians (default `degrees`); radians are converted for linc-convert.
+Orientation maps are read in degrees. Set `acquisition.orientation_units` to
+`radians` if the acquisition writes radians (default `degrees`); mosaic2d then
+converts them to degrees before blending and colouring.
 
 After upgrading, refresh saved blocks with `python -m opticstream.config.migrate_psoct_blocks
 --apply` using the project's virtual environment. It removes the old
@@ -133,8 +134,8 @@ previews, not image-registered/Fiji-optimized mosaics. Inspect alignment against
 known acquisition before relying on the preview geometry.
 
 Orientation uses circular blending. AIP/MIP/retardance use ordinary blending.
-Acquisition originals are never changed. Temporary 2D NIfTI copies accommodate
-singleton NIfTI dimensions.
+Acquisition originals are never changed. Only non-NIfTI tiles are copied, to a
+temporary NIfTI, before stitching.
 
 The watcher waits for all expected files to have stable sizes and modification
 times (15 seconds by default). This is a heuristic, not a producer completion

@@ -20,7 +20,6 @@ from prefect.logging import get_run_logger
 import yaml
 
 from opticstream.config.psoct_scan_config import PSOCTScanConfigModel
-from opticstream.data_processing.qc.convert_image import convert_image
 from opticstream.flows.psoct.utils import get_slice_paths, mosaic_context_from_ident
 from opticstream.state.oct_project_state import OCTMosaicId
 from opticstream.tasks.slack_notification import enface_order_line, upload_multiple_files_to_slack
@@ -146,7 +145,7 @@ def preview_dir(config, mosaic_ident):
 
 
 def preview_path(config, mosaic_ident, batch_id, name):
-    """Scope-prefixed file, e.g. ``mosaic_001_aip.nii`` or ``mosaic_001_batch_0003_aip.nii``."""
+    """Scope-prefixed file, e.g. ``mosaic_001_aip.jpg`` or ``mosaic_001_batch_0003_aip.jpg``."""
     prefix = f"mosaic_{mosaic_ident.mosaic_id:03d}"
     if batch_id is not None:
         prefix += f"_batch_{batch_id:04d}"
@@ -234,11 +233,10 @@ def stitch_preview_modality(config: PSOCTScanConfigModel, files: dict[int, Path]
                             per_strip: int | None = None) -> Path:
     """Stitch acquisition tiles in place with linc-convert generate_tile_config + mosaic2d.
 
-    Writes only the ``output`` JPEG; the stitched NIfTI mosaic2d produces stays in a
-    scratch directory that is removed afterwards. Tiles are copied to that scratch
-    directory only when they need converting: radian orientation maps (linc-convert
-    expects degrees) and plain 2D maps (mosaic2d writes 3D voxel sizes, so tiles
-    keep a singleton third axis).
+    mosaic2d writes only the ``output`` JPEG (no NIfTI). Orientation is coloured by
+    angle with a colour wheel, read in degrees; radian maps
+    (acquisition.orientation_units) are converted by mosaic2d. Non-NIfTI tiles are
+    copied to a scratch NIfTI first, since mosaic2d reads them differently.
     """
     from opticstream.data_processing.qc.convert_image import load_data
     from linc_convert.modalities.psoct.mosaic import mosaic2d
@@ -252,40 +250,33 @@ def stitch_preview_modality(config: PSOCTScanConfigModel, files: dict[int, Path]
     for index, other in shapes.items():
         if other != shape:
             raise ValueError(f"Tile dimensions differ: {files[index]}, {other} != {shape}")
-    to_degrees = modality == "ori" and config.acquisition.orientation_units == "radians"
-    jpeg = output
+    orientation = modality == "ori"
+    if output.exists():
+        output.unlink()
     with tempfile.TemporaryDirectory(prefix="enface-preview-", dir=output.parent) as scratch:
-        stitched = Path(scratch) / f"{modality}.nii"
         sources = dict(files)
         for index, path in files.items():
-            is_nifti = path.name.lower().endswith((".nii", ".nii.gz"))
-            if not to_degrees and is_nifti and len(nib.load(path).shape) > 2:
+            if path.name.lower().endswith((".nii", ".nii.gz")):
                 continue
-            array = (np.asarray(nib.load(path).dataobj) if is_nifti
-                     else np.asarray(load_data(input_path=path, mat_variable=None)))
-            array = array.reshape(*shape, 1).astype(np.float32)
-            if to_degrees:
-                array = np.rad2deg(array)
+            array = np.asarray(load_data(input_path=path, mat_variable=None))
             sources[index] = Path(scratch) / f"tile-{index}.nii"
-            nib.save(nib.Nifti1Image(array, np.eye(4)), sources[index])
+            nib.save(nib.Nifti1Image(array.reshape(shape).astype(np.float32), np.eye(4)),
+                     sources[index])
         spec = tile_config(config, sources, shape, overlap, Path(scratch) / "tiles.yaml",
                            per_strip)
-        mosaic2d(tile_info_file=str(spec), nifti_output=str(stitched),
-                 jpeg_output=None if modality == "ori" else str(jpeg),
-                 #print_grid=str(output.with_name(f"{output.stem}_grid.jpg")),
-                 tile_overlap=overlap if overlap else 0, circular_mean=modality == "ori",
-                 voxel_size_xyz=list(config.acquisition.scan_resolution_3d[:2]))
-        if not stitched.is_file():
-            raise RuntimeError(f"mosaic2d did not produce the stitched {modality} mosaic")
-        if modality == "ori":
-            # mosaic2d's JPEG is grayscale; orientation previews use an angle colormap.
-            # Transpose to match the orientation of mosaic2d's JPEGs.
-            # mmap=False: a memory-mapped scratch file cannot be deleted on Windows.
-            angles = np.asarray(nib.load(stitched, mmap=False).dataobj).squeeze().T
-            convert_image(data=angles, output=jpeg, angle_to_rgb=True, output_format="jpg")
-    if not jpeg.is_file():
-        raise RuntimeError(f"mosaic2d did not produce {jpeg}")
-    return jpeg
+        mosaic2d(
+            tile_info_file=str(spec),
+            jpeg_output=str(output),
+            tile_overlap=overlap if overlap else 0,
+            circular_mean=orientation,
+            angle_to_rgb=orientation,
+            angle_units="rad" if config.acquisition.orientation_units == "radians" else "deg",
+            color_wheel=orientation,
+            voxel_size_xyz=list(config.acquisition.scan_resolution_3d[:2]),
+        )
+    if not output.is_file():
+        raise RuntimeError(f"mosaic2d did not produce {output}")
+    return output
 
 
 def run_preview(config, mosaic_ident, input_dir, acquisition, batch_id=None, *, image_offset=0):

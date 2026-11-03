@@ -90,7 +90,7 @@ class PSOCTAcquisitionParams(BaseModel):
     )
     orientation_units: Literal["degrees", "radians"] = Field(
         default="degrees",
-        description="Units of acquisition-written orientation maps; radians are converted to degrees for enface previews.",
+        description="Units of acquisition-written orientation maps. Enface previews colour orientation in degrees; radians are converted by mosaic2d.",
     )
 
     @field_validator("filename_pattern", mode="before")
