@@ -2045,8 +2045,8 @@ wheels = [
 
 [[package]]
 name = "linc-convert"
-version = "0.0.1.dev645+e00f6f3"
-source = { git = "https://github.com/nmarkowitz/linc-convert.git?rev=e00f6f31cd8bac5e2fa34b212d2d77817bfb6f81#e00f6f31cd8bac5e2fa34b212d2d77817bfb6f81" }
+version = "0.0.1.dev658+835823d"
+source = { git = "https://github.com/nmarkowitz/linc-convert.git?rev=835823da4a45deef3d0b2def21f752160f8163b3#835823da4a45deef3d0b2def21f752160f8163b3" }
 dependencies = [
     { name = "nibabel" },
     { name = "nifti-zarr" },
@@ -2974,7 +2974,7 @@ requires-dist = [
     { name = "dandi", specifier = ">=0.78.0" },
     { name = "dask" },
     { name = "jinja2" },
-    { name = "linc-convert", extras = ["all"], git = "https://github.com/nmarkowitz/linc-convert.git?rev=e00f6f31cd8bac5e2fa34b212d2d77817bfb6f81" },
+    { name = "linc-convert", extras = ["all"], git = "https://github.com/nmarkowitz/linc-convert.git?rev=835823da4a45deef3d0b2def21f752160f8163b3" },
     { name = "matplotlib", specifier = ">=3.10.8" },
     { name = "mkdocs", marker = "extra == 'dev'" },
     { name = "mkdocs-git-revision-date-localized-plugin", marker = "extra == 'dev'" },
