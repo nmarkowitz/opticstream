@@ -22,7 +22,7 @@ opticstream/
   tasks/           # reusable Prefect tasks (archive, DANDI, LINC uploads)
   artifacts/       # artifact publishing hooks/tasks
   data_processing/ # stitching, image conversion, spectral and volume helpers
-  utils/           # shared runtime utilities (watching, naming, MATLAB, etc.)
+  utils/           # shared runtime utilities (watching, naming, settings, etc.)
   scripts/         # standalone scripts for operations and analysis
 ```
 

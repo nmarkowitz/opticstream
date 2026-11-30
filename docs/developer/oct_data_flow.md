@@ -13,206 +13,120 @@ title: OCT data flow and folder layout
   * Manages flow deployments, event triggers, state, and artifacts
 
 * **Processing Workers**
-  * Zircon: high I/O, large-memory tasks (tile processing, mosaics)
-  * Auxiliary hosts: compute-heavy, low-I/O tasks (e.g., registration)
+  * Serve the event-triggered deployments (`ops oct serve all`)
 
 * **Event Bus (Prefect Events)**
-  * Coordinates downstream workflows when upstream flows complete
+  * Coordinates downstream workflows when upstream flows complete (see
+    [OCT events and state](oct_events_and_state.md))
 
 * **Storage Backends**
-  * Local high-speed SSDs (temporary processing)
+  * Local high-speed SSDs (acquisition folder, previews)
   * External raw data archiving drives
-  * DANDI / LINC s3 storage
+  * DANDI storage
 
 ## Data processing flow
 
-Processing is organized hierarchically: **Tile → Mosaic → Slice → All-Slices**.
+Processing is organized hierarchically: **Tile → Batch → Mosaic → Slice**. The acquisition
+software (OCTAcquisition) writes each tile's raw spectral file and its en-face maps; opticstream
+archives and uploads the raw tiles and stitches the maps for QC. The reconstruction that used to
+run in MATLAB (spectral → complex → volumes → en-face maps, mosaic stitching with Fiji, slice
+registration) was removed and will be replaced later.
 
-### Tile-level processing
-
-Each tile represents the smallest independently processed unit in the data hierarchy. Tiles are the atomic data unit - the fundamental building blocks that compose mosaics.
+### Tile and batch level
 
 #### Inputs
 
-* Spectral raw data **or** complex data
-* File naming convention encodes acquisition metadata (parsed at ingest)
+Per tile, as named by `acquisition.filename_pattern` and `filename_modality_map`. For example,
+with OCTAcquisition's defaults:
 
-#### Tile processing steps
+* the raw spectral file, `spectral_####.nii`;
+* the en-face maps, `spectral_####_processed_{aip,mip,orientation,retardance,surface_finding}.nii`;
+* the intensity volume, `spectral_####_processed.nii`, which is not used.
 
-1. **Metadata Parsing**
-   * Extract slice, mosaic, tile index, illumination
-2. **Integrity & Compression**
-   * Compute SHA-256 checksum
-   * Compress raw tile data
-   * Ensure single-read semantics where possible
-3. **Spectral → Complex Conversion**
-   * When input is spectral raw data: Performed in MATLAB to convert spectral data to complex format
-   * When input is already complex data: Files are soft linked to `complex/` directory instead of converting
-   * Output stored in `complex/`
-   * See the MATLAB batch processing design doc for details on batch processing optimization
-4. **Complex → 3D Volumes Conversion**
-   * Convert complex tiles to 3D volumes (dBI, O3D, R3D modalities)
-   * Performed in MATLAB
-   * See the MATLAB batch processing design doc for details on batch processing optimization
-5. **Surface Finding**
-   * Automatic surface detection from intensity data
-   * Surface finding method can be configured (e.g., \"find\" for automatic detection)
-6. **Enface Image Generation**
-   * Generate 2D enface images from 3D volumes using surface information
-   * Multiple enface modalities: AIP (Average Intensity Projection), MIP (Maximum Intensity Projection), orientation, retardance, birefringence
-   * Surface maps generated for visualization
-7. **Archival Upload**
-   * Compressed raw data uploaded to DANDI/LINC
-   * Uploads are handled by a dedicated, event-triggered flow (see the upload strategy design doc for details)
+A batch is one strip of `grid_size_y` tiles. It is ready once every tile has its raw file and
+its en-face maps and the files are stable (see the [watcher design](watcher_design_lsm_oct.md)).
 
-#### MATLAB integration
+#### Steps
 
-* MATLAB is invoked via command-line interface from Python
-* MATLAB functions handle spectral-to-complex and complex-to-processed conversions
-* Data flow: Python → MATLAB → Python (processed tiles)
-* Currently executed in MATLAB (future Python migration planned)
-* Future migration to Python-native implementations will eliminate the need for batch processing optimization
+1. **Detection**: `ops oct watch` emits `BATCH_READY` with the batch's files.
+2. **Integrity and compression** (`archive-tile-batch`, when `archive_path` is set):
+   * gzip each tile's raw file into the archive, named by `archive_tile_name_format`;
+   * write a SHA-256 checksum next to each archive;
+   * validate the archives;
+   * optionally write BIDS sidecars;
+   * emit `BATCH_ARCHIVED`.
+3. **Archival upload** (`upload-to-dandi`): upload the archives (and sidecars) to DANDI, set
+   `dandi_uploaded`, and emit `BATCH_DANDI_UPLOADED`.
 
-#### Tile-level QC
+### Mosaic level
 
-* Validate surface finding overlap with intensity images
-* Verify processing quality at tile level
-* QC images emitted as Prefect artifacts and Slack notifications
+A mosaic is all tiles of one slice and illumination (normal or tilted). When the watcher
+dispatches a mosaic's last batch, it emits `MOSAIC_READY`, and `preview-enface-mosaic`:
 
-### Mosaic-level processing
+1. **Collects the tiles.** These are the mosaic's aip, mip, ori, ret (and surf) tiles from the
+   acquisition folder.
+2. **Stitches each modality to a JPEG.** It uses linc-convert's `generate_tile_config` and
+   `mosaic2d`:
+   * the grid is the nominal one, snake by rows starting left-down, with the scan config's X/Y
+     overlaps;
+   * orientation is coloured by angle.
+3. **Posts the JPEGs to Slack** for QC.
+4. **Records the result.** It sets the mosaic's `enface_stitched` and emits
+   `MOSAIC_ENFACE_STITCHED`.
 
-Triggered once **all tiles in a mosaic** complete tile-level processing. A mosaic contains all tiles for a given slice and illumination type (normal or tilted).
+### Slice level
 
-#### First slice processing
+Once every mosaic of the slice is stitched, `SLICE_READY` is emitted. Nothing listens yet.
 
-For each illumination type of the first slice (mosaic_001 for normal, mosaic_002 for tilted, maybe more types of illumination), additional processing steps are required that are not needed for subsequent slices:
+### Spectral cleanup
 
-1. **Tile Coordinate Determination**
-   * Determine tile positions and alignment for stitching
-   * Generates coordinate template that is reusable for all mosaics of the same illumination type
-   * For subsequent slices of the same illumination type, the template from the first slice is reused
-   * See the stitching and coordinate determination design doc for detailed algorithms and methods
-2. **Focus Finding**
-   * Determine optimal focus plane for 3D volume stitching
-   * Focus finding requires accurate surface information, so it uses an unfiltered version of the surface data
-   * QC validation: verify focus finding overlap with intensity images
-   * See the focus finding algorithms design doc for details
+With `delete_spectral_after_previews` on, `sweep-spectral-cleanup` deletes a slice's spectral
+files as its last operation. The conditions are listed in
+`opticstream/flows/psoct/spectral_cleanup_flow.py`:
 
-#### 2D enface mosaic stitching
+* every mosaic is stitched;
+* every tile has an archive and its hash;
+* every batch's DANDI upload is done;
+* no flow run for the slice is active.
 
-1. **Template Application**
-   * Apply coordinate template to current mosaic tiles
-   * For first slice: use newly generated template
-   * For subsequent slices: reuse template from first slice of same illumination type
-   * Generate tile information files for each enface modality
-2. **Stitch enface modalities**
-   * Stitch all 2D enface modalities: AIP, MIP, orientation, retardance, birefringence, surface
-   * Each modality is stitched independently using the same coordinate template
-   * Generate overlap QC images to verify stitching quality
-3. **Mask generation and application**
-   * Generate mask from stitched AIP using threshold-based approach
-   * Apply mask to all stitched enface outputs
-   * Mask removes background/noise regions
-4. **Output generation**
-   * Save stitched enface images in multiple formats (NIfTI, JPEG)
-   * Upload stitched 2D mosaics to cloud storage
+The en-face maps are kept.
 
-#### 3D volume mosaic stitching
+## Upload strategy
 
-1. **Focus plane application**
-   * For first slice: use focus plane determined during first slice processing
-   * For subsequent slices: reuse focus plane from first slice of same illumination type
-   * Apply focus plane for optimal 3D volume alignment
-2. **Stitch 3D volumes**
-   * Stitch 3D volume modalities: dBI, O3D, R3D
-   * Use coordinate template from 2D stitching
-   * Apply mask to stitched volumes
-3. **Upload stitched volumes**
-   * Upload stitched 3D volumes to cloud storage
-   * Volumes stored in appropriate format for downstream analysis
+Uploads are handled by dedicated, event-triggered flows that run independently of the rest of
+the pipeline:
 
-### Slice-level processing
+* **Event-triggered**: `BATCH_ARCHIVED` starts the DANDI upload of the batch's archives.
+* **Non-blocking**: uploads never hold up the watcher or the en-face stitch.
+* **Isolated**: upload failures don't affect the other flows, and an upload can be rerun on its
+  own (the manual `upload-to-dandi-tile-batch` deployment).
+* **Switchable**: the `dandi-uploads-enabled` Prefect Variable turns uploads off without
+  marking them done.
 
-Triggered once **all mosaics in a slice** are complete. Each slice contains two (or more in future) mosaics: one with normal illumination and one with tilted illumination.
-
-#### Registration process
-
-1. **Thruplane registration**
-   * Register normal and tilted illumination mosaics to combine orientations
-   * Uses MATLAB-based registration algorithm
-   * Accounts for tilt angle (gamma parameter) between illuminations
-   * Compute-heavy but low I/O, suitable for offloading to auxiliary hosts
-2. **3D orientation computation**
-   * Combines information from both illumination angles
-   * Generates 3D axis representations (normalization needed)
-   * Generates RGB visualization of 3D axis orientation
-3. **RGB 3D axis visualization**
-   * Provides visual representation of fiber orientation in 3D space
-   * Useful for quality control and visualization
-
-#### Slice-level outputs
-
-* Registered slice-level 2D/3D data
-* Thru-plane and in-plane data in `.mat`
-* 3D axis data in NIfTI
-* Orientation images in JPEG (thru-plane, in-plane, 3D axis)
-
-### All-slices processing
-
-Currently manual:
-
-* Stack 2D mosaics across slices
-* Stack 3D volumes across slices
+DANDI uploads use the `dandi` Python API with the nearest `dandiset.yaml`
+(`opticstream/tasks/dandi_upload.py`). The deprecated LINC instance is refused.
 
 ## Folder structure
 
 ### Project directory structure
 
 ```text
-project/
-│  ├─ mosaic-{mosaic_id:02d}/
-│  │  ├─ complex/      # complex tiles (symlinked if needed)
-│  │  ├─ processed/    # intermediate processed data (SSD)
-│  │  ├─ stitched/     # outputs (symlinked to dandiset)
-│  │  ├─ state/        # flag files for batch tracking
-│  │  │  ├─ batch-001.started
-│  │  │  ├─ batch-001.archived
-│  │  │  ├─ batch-001.processed
-│  │  │  ├─ batch-001.uploaded
-│  │  │  └─ ...
-│  │  └─ archived/     # raw data (symlinked to dandiset raw)
-│  ├─ registered/
-│  ├─ state/
-│  ├─ focus-normal.nii        # focus finding results (first slice)
-│  ├─ focus-tilted.nii        # focus finding results (first slice)
-│  └─ tilemap-normal.j2       # tile coordinate map
-│  └─ tilemap-tilted.j2       # tile coordinate map
+{project_base_path}/
+└─ slice-{slice_id:02d}/
+   └─ acquisition_previews/
+      ├─ mosaic_{mosaic_id:03d}_{aip,mip,ori,ret,surf}.jpg   # stitched en-face QC images
+      ├─ mosaic_{mosaic_id:03d}_progress.json                 # stitch/upload checkpoint, tile source
+      └─ spectral_deleted.json                                # written by spectral cleanup
 ```
 
-### DANDI/LINC storage structure
+### DANDI storage structure
 
 ```text
 DANDISET/
-├─ rawdata/...         # raw compressed tiles
-│  └─ sub-{subject_id}/
-│     └─ sample-slice-{slice_id:03d}_chunk-{tile_id:04d}_acq-{acq}_OCT.nii.gz
-└─ derivative/
+└─ rawdata/
    └─ sub-{subject_id}/
-      └─ mosaic_{mosaic_id:03d}_{modality}.nii
-      └─ .../*.ome.zarr (for large volumes)
+      └─ ..._sample-slice{slice_id:04d}_acq-{acq}_chunk-{tile_id:04d}_OCT.nii.gz   # raw tiles
 ```
 
-### Symlink strategy
-
-Symlinks are used extensively to balance I/O performance and long-term storage:
-
-* **Performance**: Processing occurs on high-speed SSDs (local paths)
-* **Archival**: Final outputs symlinked to DANDI/LINC storage for long-term preservation
-* **Efficiency**: Avoids data duplication while maintaining fast access during processing
-* **Transparency**: Symlinks make data appear in both locations without copying
-
-Symlinks are created:
-
-* From processing directories to DANDI/LINC storage for final outputs
-* From DANDI/LINC storage to processing directories for inputs (when needed)
-
+The archive layout follows `archive_path` and `archive_tile_name_format`. For BIDS
+compatibility, use `<archive_path>/rawdata/sub-<subject_id>/micr`.

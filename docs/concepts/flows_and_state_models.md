@@ -13,24 +13,13 @@ hierarchical project state services.
 
 Primary flow entrypoints include:
 
-- `process_strip` / `process_strip_event` (`strip_process_flow.py`)
-- `upload_strip_to_dandi_flow` / `upload_strip_to_dandi_event_flow` (`strip_upload_flow.py`)
-- `process_channel` / `process_channel_event` (`channel_process_flow.py`)
-- `process_channel_volume` / `process_channel_volume_event` (`channel_volume_flow.py`)
-- `upload_channel_volume` / `upload_channel_volume_event` (`channel_upload_flow.py`)
-
-### PS-OCT flow modules (`opticstream.flows.psoct`)
-
-Primary flow entrypoints include:
-
-- `process_tile_batch` / `process_tile_batch_event_flow` (`tile_batch_process_flow.py`)
-- `process_mosaic` / `process_mosaic_event_flow` (`mosaic_process_flow.py`)
-- `stitch_enface_modalities` (`mosaic_process_flow.py`)
-- `register_slice_flow` / `register_slice_event_flow` (`slice_process_flow.py`)
-- `stitch_volume_flow` / `stitch_volume_event_flow` (`mosaic_volume_stitch_flow.py`)
-- `archive_tile_batch_flow` (`tile_batch_archive_flow.py`)
-- upload flows for batch/mosaic/volume outputs in `tile_batch_upload_flow.py`,
-  `mosaic_upload_flow.py`, and `mosaic_volume_upload_flow.py`
+- `archive_tile_batch_flow` / `archive_tile_batch_event_flow` (`tile_batch_archive_flow.py`,
+  on `BATCH_READY`)
+- `upload_to_dandi_tile_batch` / `upload_to_dandi_batch_event_flow`
+  (`tile_batch_upload_flow.py`, on `BATCH_ARCHIVED`)
+- `preview_enface_mosaic` / `preview_enface_mosaic_event_flow`
+  (`acquisition_preview_flow.py`, on `MOSAIC_READY`)
+- `delete_slice_spectral` / `sweep_spectral_cleanup` (`spectral_cleanup_flow.py`)
 
 ## State hierarchies
 
@@ -57,7 +46,7 @@ Canonical event names follow:
 Examples:
 
 - `linc.opticstream.psoct.batch.ready`
-- `linc.opticstream.psoct.mosaic.volume_stitched`
+- `linc.opticstream.psoct.mosaic.enface_stitched`
 - `linc.opticstream.lsm.strip.ready`
 - `linc.opticstream.lsm.channel.volume_uploaded`
 

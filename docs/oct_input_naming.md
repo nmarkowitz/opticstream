@@ -2,7 +2,7 @@
 
 Edit the existing PSOCTScanConfig block's `acquisition` section after registering
 the updated block schema. Restart the watcher after saving the block.
-The default `filename_pattern` is `spectral_{image}.nii` (see below). Setting it to
+The default `filename_pattern` is `spectral_{image}_{modality}.nii` (see below). Setting it to
 null selects legacy `mosaic_<M>_image_<N>_*` parsing.
 
 ```json
@@ -34,8 +34,8 @@ with overlapping slice/tile IDs in the same watched directory.
 
 ## Scanner names without slice or acquisition
 
-If the scanner only numbers its output (`spectral_0001.nii`, `spectral_0002.nii`,
-...), keep the default `"filename_pattern": "spectral_{image}.nii"`. The numbers are then one
+If the scanner only numbers its output (`spectral_0001.nii`, `spectral_0001_processed_aip.nii`,
+..., `spectral_0002.nii`, ...), keep the default `"filename_pattern": "spectral_{image}_{modality}.nii"`. The numbers are then one
 continuous sequence across mosaics and slices. A new project starts at slice 1
 mosaic 1, so no options are needed:
 
@@ -127,12 +127,13 @@ Add labels such as `"complex": "complex"` or `"processed": "processed"` for
 complex input. Unknown acquisition/modality labels are ignored. Duplicate files for
 the same tile and modality cause an error rather than silently replacing data.
 
-Batches contain only the processing input for `tile_saving_type` (`spectral` for
-spectral input; `complex`/`processed` for complex; all three for
-`complex_with_spectral`; every mapped label for `processed_with_spectral`). Other
-mapped labels in the same folder, such as `processed_aip: aip`, are not batched;
-labels mapped to aip/mip/ori/ret are what acquisition enface previews read
-(see acquisition_enface_previews.md).
+A batch is ready once every tile has its raw file (`spectral`, or `complex` when
+`tile_saving_type` is `complex`) and its en-face maps: the labels mapped to aip, mip,
+ori and ret, plus surf when mapped (see acquisition_enface_previews.md). All of
+these files go into the batch's `BATCH_READY` file list; the archive reads only the
+raw file. Other mapped labels, such as the processed intensity volume, are not
+batched. `ops oct watch` refuses to start when `filename_pattern` has no
+`{modality}` or the en-face maps are not mapped.
 
 The extension can be left out: a pattern with no `{extension}` and no literal
 extension at its end, such as `sub-test_tile-{image}_acq-{acq}_{modality}`, matches

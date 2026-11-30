@@ -50,12 +50,12 @@ flowchart LR
   gate --> out
 ```
 
-- **Discover** — What paths are candidates? (LSM: new `Run*` subfolders; OCT: spectral NIfTI glob in a fixed folder.)
+- **Discover** — What paths are candidates? (LSM: new `Run*` subfolders; OCT: files matching `acquisition.filename_pattern` in a fixed folder, where a tile counts once it has its spectral file and its en-face maps.)
 - **Stable** — Has the data settled? (LSM: **`wait_until_stable`** on the strip folder. OCT: **per-batch** fingerprint stability in **`PollingStableWatcher`**—each batch’s file paths + mtimes + sizes must stay unchanged for **`stability_seconds`** before dispatch; **`poll_interval`** is how often the loop re-scans and updates stability.)
 - **Readable** — Can the process open the files for read? (OCT: `is_file` + `os.R_OK` per spectral file; LSM relies on the folder-level stability snapshot for strip content.)
 - **Identity** — Parse folder/filenames into slice/strip/channel or mosaic/batch.
 - **State gate** — `peek_strip` / `peek_batch`: skip if already tracked (unless forced resend).
-- **Dispatch** — Emit `STRIP_READY` / `BATCH_READY`, or run `process_tile_batch` directly; then optional host-specific steps (e.g. OCT direct-mode disk refresh).
+- **Dispatch** — Emit `STRIP_READY` / `BATCH_READY` (OCT also emits `MOSAIC_READY` after a mosaic's last batch); then optional host-specific steps (e.g. OCT disk refresh).
 
 **Stability vs readability (OCT):** Per-batch fingerprint stability is about **time and content** (sizes/mtimes for that batch’s files); readability is about **permission and basic file validity**. Both are needed: a file can look stable in listing but still not readable, or pass `os.access` while another write is in flight (fingerprint changes reset the timer).
 
@@ -66,9 +66,9 @@ flowchart LR
 | | LSM | PS-OCT |
 |---|-----|--------|
 | **Trigger** | New **subdirectory** under a watch root | Repeated **rescan** of one **known** folder (`poll_interval` between iterations; each logical batch must meet **per-batch** fingerprint stability for `stability_seconds` before dispatch) |
-| **Discovery** | Watchdog + polling queue of new folders | Glob `*cropped_focus*.nii` |
+| **Discovery** | Watchdog + polling queue of new folders | `acquisition.filename_pattern`: spectral files plus en-face maps |
 | **Batch unit** | One strip folder | One logical tile batch (from filename indices + `grid_size_y`) |
-| **Default dispatch** | Prefect event (`STRIP_READY`) | In-process flow (`process_tile_batch`); optional event mode |
+| **Default dispatch** | Prefect event (`STRIP_READY`) | Prefect events (`BATCH_READY`, and `MOSAIC_READY` per mosaic) |
 
 LSM is **event-driven** at the filesystem; OCT runs a **polling loop** (`PollingStableWatcher`) that rediscovers candidates each iteration, advances stability per batch, and processes **every** stable-ready batch in an iteration.
 

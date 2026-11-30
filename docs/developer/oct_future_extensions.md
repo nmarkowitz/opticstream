@@ -4,14 +4,21 @@ title: OCT future extensions
 
 # OCT future extensions
 
-## MATLAB to Python migration
+## Replacing the removed MATLAB processing
 
-Planned improvements include:
+The MATLAB reconstruction (spectral → complex → volumes → en-face maps), Fiji tile-coordinate
+stitching, 3D volume stitching and slice registration were removed. The pipeline now archives
+the raw tiles and stitches the acquisition's own en-face maps for QC. Replacement processing can
+subscribe to the events that are kept:
 
-* **Replace MATLAB steps**: Migrate spectral-to-complex and complex-to-processed conversions to Python-native implementations
-* **Eliminate batch processing**: Python can process tiles individually more efficiently, eliminating need for batch processing optimization
-* **Maintainability**: Single language codebase improves maintainability
-* **Performance**: Potential performance improvements by eliminating MATLAB startup overhead
+* **Batch processing**: on `BATCH_READY`; may emit `BATCH_COMPLEXED` / `BATCH_PROCESSED`.
+* **Mosaic stitching**: on `MOSAIC_READY` or `MOSAIC_ENFACE_STITCHED`; may emit
+  `MOSAIC_VOLUME_STITCHED`, `MOSAIC_VOLUME_UPLOADED` and `MOSAIC_ENFACE_UPLOADED`.
+* **Slice registration**: on `SLICE_READY`; may emit `SLICE_REGISTERED`.
+* **Building blocks**: the numpy ports in `opticstream.data_processing.psoct_recon` and the
+  stitching helpers in `opticstream.data_processing.stitch`.
+* **Bookkeeping**: a new state milestone needs a rule in the spectral cleanup's
+  `MILESTONE_RULES`.
 
 ## Enhanced retry policies
 
@@ -37,7 +44,7 @@ The OCT design provides a robust, scalable framework for distributed OCT data pr
 
 * **Event-driven orchestration**: Downstream flows are triggered by events, not synchronous waits, enabling decoupling, scalability, and resilience
 * **Hierarchical data organization**: Clear hierarchy of Tile → Mosaic → Slice → All-Slices, with tiles as the atomic data unit
-* **MATLAB batch processing optimization**: Batch processing exists as an implementation detail for MATLAB efficiency, not as a data hierarchy level
-* **Flag file-based state management**: Flag files serve as the source of truth for processing state, enabling idempotency and crash recovery
+* **Batches as acquisition strips**: a batch is one strip of `grid_size_y` tiles, the unit the watcher detects, archives and uploads
+* **PostgreSQL project state**: project state rows are the source of truth for processing state, enabling idempotency and crash recovery
 * **Hybrid host strategy**: Optimize for different workload characteristics (high I/O vs compute-intensive)
 

@@ -24,14 +24,13 @@ pip install "opticstream[dev]"
 This installs MkDocs and any additional documentation-related dependencies
 declared by the project.
 
-## Working with external dependencies (linc-convert, nifti-zarr, psoct-toolbox)
+## Working with external dependencies (linc-convert, nifti-zarr)
 
-The project depends on three external algorithm libraries that can be sourced
+The project depends on two external algorithm libraries that can be sourced
 either from GitHub or from local clones:
 
 - `linc-convert`
 - `nifti-zarr`
-- `psoct-toolbox`
 
 In `pyproject.toml` these appear in two places:
 
@@ -43,19 +42,18 @@ In `pyproject.toml` these appear in two places:
   [tool.uv.sources]
   linc-convert = { path = "/space/megaera/1/users/kchai/linc-convert", editable = true }
   nifti-zarr = { path = "/space/megaera/1/users/kchai/nifti-zarr", editable = true }
-  psoct-toolbox = { path = "/space/megaera/1/users/kchai/code/psoct-toolbox", editable = true }
   ```
 
 ### Using local clones instead of GitHub
 
-- **To work against local repositories**, ensure the three lines under
+- **To work against local repositories**, ensure the two lines under
   `[tool.uv.sources]` in `pyproject.toml` are **uncommented** and point at your
   local checkout paths.
 - When you then install or sync the environment with `uv` (for example
   `uv sync` or `uv pip install .`), `uv` will prefer these local source
   directories and install them in editable mode instead of pulling from GitHub.
 
-If you comment out these `linc-convert`, `nifti-zarr`, and `psoct-toolbox`
+If you comment out these `linc-convert` and `nifti-zarr`
 entries, `uv` will fall back to the GitHub URLs defined in
 `[project.dependencies]`.
 

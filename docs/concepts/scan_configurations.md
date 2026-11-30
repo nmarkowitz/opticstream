@@ -31,7 +31,6 @@ PS-OCT configuration is split into nested models:
 
 - `PSOCTScanConfigModel` (top-level project settings)
 - `PSOCTAcquisitionParams` (tile/grid geometry and acquisition constants)
-- `PSOCTProcessingParams` (processing/MATLAB behavior)
 - `PSOCTScanConfig` (Prefect block type)
 
 Key enums used by the model:

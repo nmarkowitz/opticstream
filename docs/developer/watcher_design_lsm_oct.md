@@ -51,16 +51,20 @@ For **step-by-step commands** for lab operators:
 
 ## OCT watcher (`opticstream oct watch`)
 
-**Role:** Poll a **known acquisition folder** for spectral NIfTI tiles matching `*cropped_focus*.nii`, group them into batches using the configured **grid_size_y** (batch size), wait until each batch’s on-disk fingerprint is **stable**, then either:
+**Role:** Poll a **known acquisition folder** for tiles named by `acquisition.filename_pattern`.
 
-- **Direct mode (default):** run **`process_tile_batch`** in-process; or  
-- **`--no-direct`:** emit **`BATCH_READY`** so a Prefect deployment runs **`process_tile_batch_event_flow`**.
+1. Group them into batches of the configured **grid_size_y** (batch size). A tile counts once it has its raw spectral file **and** the acquisition's en-face maps (aip, mip, ori, ret, and surf when mapped in `filename_modality_map`).
+2. Wait until each complete batch's on-disk fingerprint is **stable**.
+3. Emit **`BATCH_READY`** with the batch's files, and record the batch in project state. The served **`archive-tile-batch-event-flow`** deployment archives the raw tiles from that event.
+4. When the last batch of a mosaic is recorded, also emit **`MOSAIC_READY`**, which starts the en-face stitch and Slack QC (`preview-enface-mosaic`). Its payload carries the folder, the acquisition label and the continuous-numbering offset.
+
+There is no in-process ("direct") mode and no separate preview watcher. `ops oct watch` refuses to start when the naming cannot locate the en-face maps.
 
 **Why check that each file is readable**
 
 Spectral files can appear in the directory **before** they are fully written or visible with correct permissions (slow writes, NFS or network filesystem quirks, or umask). Including only paths that are **regular files** (`Path.is_file()`) **and** pass **`os.access(..., os.R_OK)`** avoids:
 
-- feeding incomplete files into MATLAB / downstream flows;
+- feeding incomplete files into downstream flows;
 - noisy failures that are hard for operators to interpret.
 
 This check works together with **per-batch fingerprint stability**: the fingerprint includes file size and mtime, so incomplete writes tend to reset stability; readability filters paths the process can actually open.
@@ -69,9 +73,13 @@ This check works together with **per-batch fingerprint stability**: the fingerpr
 
 **Skip / dedupe:** If **`peek_batch`** already has state for that mosaic batch and **`--force-resend`** is not set, the watcher skips that batch.
 
-**Direct mode and disk refresh**
+**Disk refresh**
 
-Disk refresh is **optional**. Pass **`--refresh`** with a registered hook name (see **`opticstream.utils.refresh_disk`**: e.g. **`sas2`**, **`sas`**, **`sas3`**, **`none`**). When set, after each successful **`process_tile_batch`** in **direct** mode the watcher runs the corresponding unmount/mount scripts (for **`sas2`**, `/usr/etc/sas2_unmount` and `/usr/etc/sas2_mount`). If those scripts are missing or fail (e.g. on a dev laptop), the failure is logged as a warning and the loop continues. If **`--refresh`** is omitted, no refresh runs.
+Disk refresh is **optional**.
+- **Enabling it:** pass **`--refresh`** with a registered hook name (see **`opticstream.utils.refresh_disk`**: e.g. **`sas2`**, **`sas`**, **`sas3`**, **`none`**).
+- **What it does:** after each batch the watcher emits, it runs the corresponding unmount/mount scripts (for **`sas2`**, `/usr/etc/sas2_unmount` and `/usr/etc/sas2_mount`).
+- **Failures:** if those scripts are missing or fail (e.g. on a dev laptop), the failure is logged as a warning and the loop continues.
+- If **`--refresh`** is omitted, no refresh runs.
 
 **Config loading:** The `PSOCTScanConfig` / project block is loaded **once** when the **`watch`** command starts, not on every loop iteration.
 
@@ -82,7 +90,7 @@ Disk refresh is **optional**. Pass **`--refresh`** with a registered hook name (
 Both watchers align with the rest of OpticStream by consulting **Prefect-backed project state** before doing work:
 
 - LSM: **`peek_strip`** (and optional **`open_strip`** after emit).  
-- OCT: **`peek_batch`** (and **`open_batch`** after emit in event mode).
+- OCT: **`peek_batch`** (and **`open_batch`** after emitting `BATCH_READY`; `peek_mosaic` to decide `MOSAIC_READY`).
 
 That keeps “already submitted or completed” semantics consistent with flows that update the same state objects.
 

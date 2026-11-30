@@ -21,28 +21,27 @@ Typical strip processing stages are:
 
 ## PS-OCT processing stages
 
-Typical PS-OCT processing stages are:
+The PS-OCT reconstruction that ran in MATLAB was removed; the en-face maps come from the
+acquisition software. The stages are:
 
-- batch discovery from spectral files (`opticstream cli oct watch`)
-- tile-batch conversion (`opticstream.flows.psoct.tile_batch_process_flow`)
-- mosaic processing and enface stitching (`mosaic_process_flow.py`)
-- slice registration (`slice_process_flow.py`)
-- volume stitching (`mosaic_volume_stitch_flow.py`)
-- archive/upload/QC flows (`tile_batch_archive_flow.py`,
-  `tile_batch_upload_flow.py`, `mosaic_*_upload_flow.py`,
-  `mosaic_enface_qc_flow.py`)
+- batch discovery from spectral files and en-face maps (`opticstream oct watch`, `BATCH_READY`)
+- raw-tile archive and DANDI upload (`tile_batch_archive_flow.py`, `tile_batch_upload_flow.py`)
+- mosaic en-face stitch and Slack QC (`acquisition_preview_flow.py`, on `MOSAIC_READY`)
+- `SLICE_READY` once every mosaic of a slice is stitched (no listener yet)
+- spectral cleanup (`spectral_cleanup_flow.py`)
 
 ## Data-processing utility modules
 
-Key utilities currently used by flows include:
+Lower-level PS-OCT modules kept for the replacement processing (not used by the current
+flows):
 
-- `opticstream.data_processing.spectral_raw.spectral2complex`
-- `opticstream.data_processing.volume_3d.complex2vol`
-- `opticstream.data_processing.enface.vol2enface`
-- `opticstream.data_processing.stitch.fiji_stitch`
-- `opticstream.data_processing.stitch.fit_coord_files`
-- `opticstream.data_processing.stitch.generate_mask`
-- `opticstream.data_processing.convert_image`
+- `opticstream.data_processing.psoct_recon` (numpy ports of spectral → complex → volume → enface)
+- `opticstream.data_processing.stitch` (tile grids, coordinate fitting, Fiji helpers, blending)
+
+Used by the current flows:
+
+- `opticstream.data_processing.qc.convert_image`
+- linc-convert `generate_tile_config` / `mosaic2d` (en-face stitch)
 
 These modules are intentionally lower-level; pipeline sequencing, retries, and
 state transitions happen in Prefect flow modules.

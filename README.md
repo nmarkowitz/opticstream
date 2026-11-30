@@ -60,7 +60,6 @@ OpticStream currently depends on several git-based repositories for development:
 
 - `linc-convert` (branch `lsm-features`)
 - `nifti-zarr` (branch `port-multizarr`)
-- `psoct-toolbox`
 
 These are referenced in `pyproject.toml` via explicit git URLs (and optionally in
 `[tool.uv.sources]` for local development overrides).

@@ -12,20 +12,30 @@ This page is a high-level entry point for the OCT pipeline design. The detailed 
   - `developer/oct_design_overview.md`
 - **OCT data flow and folder layout**: hierarchy, processing steps, and on-disk structure  
   - `developer/oct_data_flow.md`
-- **OCT events and state management**: event model, flag files, artifacts, and state flows  
+- **OCT events and state management**: the current event chain, payloads, state milestones, artifacts and Slack  
   - `developer/oct_events_and_state.md`
 - **Prefect Variable–backed project state**: generic store, locking, and `open_*` / `read_*` / `peek_*` APIs  
   - `developer/prefect_state_design.md`
 - **OCT processing hosts and deployment**: hosts, work pools, and agents  
   - `developer/oct_deployment_and_hosts.md`
-- **OCT MATLAB batch processing, upload, and stitching**: batch processing, upload flows, MATLAB integration, and stitching  
-  - `developer/oct_matlab_and_stitching.md`
 - **OCT algorithms, error handling, and QC**: algorithms, retries, and quality control  
   - `developer/oct_algorithms_and_qc.md`
 - **OCT future extensions**: planned improvements and extensions  
   - `developer/oct_future_extensions.md`
 
 Refer to those developer docs for the full design details.
+
+# Original design (historical)
+
+> **Historical.** The rest of this page is the original design document, kept for reference.
+> It describes MATLAB tile processing, Fiji coordinate stitching, 3D volume stitching, slice
+> registration and flag-file state, all of which have been removed or replaced:
+> - The pipeline now archives and uploads the raw tiles and stitches the acquisition's own
+>   en-face maps for QC.
+> - State lives in PostgreSQL.
+>
+> For the current chain, see `developer/oct_events_and_state.md` and
+> `developer/oct_data_flow.md`.
 
 # Distributed OCT Data Acquisition & Real-Time Processing System
 

@@ -64,21 +64,26 @@ Checks:
 - verify watch root exists and is readable by the running user
 - confirm expected file/folder patterns are present:
   - LSM: immediate `Run*` subfolders
-  - OCT: spectral files matching watcher expectations
+  - OCT: each tile's spectral file and its en-face maps, named by
+    `acquisition.filename_pattern` (with `{modality}`) and `filename_modality_map`
 - tune `--stability-seconds` and `--poll-interval` to acquisition behavior
 
-## MATLAB / PS-OCT processing failures
+## PS-OCT batches or mosaics never become ready
 
 Symptoms:
 
-- batch or slice processing fails during MATLAB invocation
-- processed outputs are missing after dispatch
+- the watcher logs "Incomplete batch ... tiles have their raw file and en-face maps"
+- `ops oct progress` shows a mosaic stuck at "n/N batches" or "stitching"
 
 Checks:
 
-- verify `matlab_root` and processing params in `PSOCTScanConfig`
-- verify psoct-toolbox dependency is installed and importable
-- check upstream spectral inputs and batch completeness
+- a batch needs every tile's spectral file *and* its aip/mip/ori/ret maps (and surf when
+  mapped); check that the acquisition software is writing the maps
+- `ops oct watch` refuses to start when `filename_pattern` has no `{modality}` or the maps are
+  not mapped in `filename_modality_map`
+- "stitching" means `MOSAIC_READY` was emitted: check the `preview-enface-mosaic` flow run
+  (missing tiles and failed Slack uploads fail it; rerun the manual deployment with
+  `force_rerun`)
 
 ## Output validation and size issues
 

@@ -28,7 +28,7 @@ This hybrid strategy maximizes throughput while minimizing contention on shared 
 Different work pools are configured for different task types to optimize resource allocation:
 
 * **Tile processing pool**: High parallelism, CPU-intensive, moderate memory
-  * Handles MATLAB batch processing, spectral-to-complex conversion
+  * Handles batch archiving and future tile processing
   * Many concurrent workers for parallel tile processing
 * **Stitching pool**: Moderate parallelism, memory-intensive
   * Handles mosaic stitching operations

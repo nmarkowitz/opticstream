@@ -36,7 +36,6 @@ grid layout, overlap, formats, and stitching parameters for PS-OCT processing.
 It is composed from:
 
 - `PSOCTAcquisitionParams` (tile/grid geometry and acquisition metadata)
-- `PSOCTProcessingParams` (MATLAB/processing behavior and algorithm options)
 - top-level output and modality settings (`enface_modalities`, `volume_modalities`,
   naming formats, masking thresholds, `zarr_config`)
 
@@ -63,7 +62,6 @@ OpticStream depends on several git-based Python packages during development, inc
 
 - `linc-convert` (LSM features branch)
 - `nifti-zarr` (port-multizarr branch)
-- `psoct-toolbox`
 
 When you install OpticStream from its git repository (for example with `pip install -e .`),
 these packages are installed from the git URLs specified in `pyproject.toml`. This is the
@@ -76,7 +74,6 @@ by using the `[tool.uv.sources]` section in `pyproject.toml`. For example:
 [tool.uv.sources]
 linc-convert  = { path = "/path/to/your/local/linc-convert" }
 nifti-zarr    = { path = "/path/to/your/local/nifti-zarr" }
-psoct-toolbox = { path = "/path/to/your/local/psoct-toolbox" }
 ```
 
 After updating the `path` values to match your machine, run:
@@ -85,7 +82,7 @@ After updating the `path` values to match your machine, run:
 uv sync
 ```
 
-This causes `uv` to install `linc-convert`, `nifti-zarr`, and `psoct-toolbox` from your local
+This causes `uv` to install `linc-convert` and `nifti-zarr` from your local
 directories instead of the remote git repositories, while other users who do not modify
 `[tool.uv.sources]` continue to use the default git URLs defined in `pyproject.toml`.
 

@@ -1,214 +1,73 @@
 OCT Pipeline Workflow Flowchart (Text Version)
 ===============================================
 
-BATCH LEVEL PROCESSING
-------------------------
+The PS-OCT reconstruction that ran in MATLAB was removed. The pipeline archives and uploads the
+raw tiles and stitches the acquisition's own en-face maps for QC.
 
-[Batch Detected]
-    |
-    v
-[Emit: linc.opticstream.psoct.batch.ready]
-    |
-    v
-[process_tile_batch_flow]
-    |
-    +---> [Archive Tiles] (parallel)
-    |         |
-    |         v
-    |    [Emit: linc.opticstream.psoct.batch.archived]
-    |         |
-    |         +---> [upload_to_linc_batch_flow]
-    |         |         |
-    |         |         v
-    |         |    [Emit: linc.opticstream.psoct.batch.uploaded]
-    |         |
-    |         +---> [State Management Flow]
-    |
-    +---> [Convert Task] (parallel)
-            |
-            +---> [SPECTRAL] -> [Spectral to Complex]
-            |                      |
-            |                      v
-            |                 [Emit: linc.opticstream.psoct.batch.complexed]
-            |
-            +---> [COMPLEX] -> [Link Complex Files]
-                                 |
-                                 v
-                            [Emit: linc.opticstream.psoct.batch.complexed]
-                                 |
-                                 v
-                            [complex_to_processed_batch_flow]
-                                 |
-                                 v
-                            [Emit: linc.opticstream.psoct.batch.processed]
-                                 |
-                                 v
-                            [State Management Flow]
+BATCH LEVEL
+-----------
 
-STATE MANAGEMENT (Batch Level)
--------------------------------
+[ops oct watch]
+    |
+    v
+{Every tile of the batch has spectral + aip/mip/ori/ret (+ surf) maps, files stable?}
+    |
+    +-- No --> keep watching
+    |
+    +-- Yes --> [Emit: linc.opticstream.psoct.batch.ready] + record batch state
+                   |
+                   +---> [archive_tile_batch_flow]  (gzip + sha256 + BIDS sidecars)
+                   |         |
+                   |         v
+                   |    [Emit: linc.opticstream.psoct.batch.archived]
+                   |         |
+                   |         v
+                   |    [upload_to_dandi_tile_batch]
+                   |         |
+                   |         v
+                   |    [Emit: linc.opticstream.psoct.batch.dandi_uploaded]  (milestone dandi_uploaded)
+                   |
+                   +---> {All grid_size_x batches of the mosaic recorded?}
+                             |
+                             +-- No --> keep watching
+                             |
+                             +-- Yes --> [Emit: linc.opticstream.psoct.mosaic.ready]
+                                            (input_dir, acquisition, image_offset)
 
-[State Management Flow] (triggered by linc.opticstream.psoct.batch.processed or linc.opticstream.psoct.batch.archived)
-    |
-    v
-[Check Batch State]
-    |
-    v
-[Update Mosaic Artifact]
-    |
-    v
-{All Batches Processed?}
-    |
-    +---> [NO] -> [End]
-    |
-    +---> [YES]
-            |
-            v
-        {Already Stitched?}
-            |
-            +---> [YES] -> [Skip Event] -> [End]
-            |
-            +---> [NO]
-                    |
-                    v
-                [Emit: linc.opticstream.psoct.mosaic.ready]
-
-MOSAIC LEVEL PROCESSING
-------------------------
+MOSAIC LEVEL
+------------
 
 [Emit: linc.opticstream.psoct.mosaic.ready]
     |
     v
-[process_mosaic_flow]
+[preview_enface_mosaic]
+    |
+    +---> [Stitch aip, mip, ori, ret (, surf) to JPEGs with linc-convert mosaic2d]
+    |
+    +---> [Post JPEGs to Slack for QC]
     |
     v
-{First Slice? (mosaic_id <= 2)}
-    |
-    +---> [YES]
-    |       |
-    |       v
-    |   [Process Coordinates]
-    |   - Fiji Stitch
-    |   - Process Tile Coordinates
-    |   - Generate Template
-    |       |
-    |       v
-    |   [Template Ready]
-    |
-    +---> [NO]
-            |
-            v
-        [Use Existing Template]
-            |
-            v
-        [Template Ready]
-            |
-            v
-        [Stitch AIP & MIP] (parallel)
-            |
-            v
-        [Generate Mask from MIP]
-            |
-            v
-        [Stitch Enface Modalities] (parallel)
-        - ret, ori, biref, surf
-            |
-            v
-        [Emit: linc.opticstream.psoct.mosaic.enface_uploaded]
-            |
-            +---> [State Management Flow]
-            |
-            +---> [Slack Notification Flow]
+[Emit: linc.opticstream.psoct.mosaic.enface_stitched]  (milestone enface_stitched)
 
-STATE MANAGEMENT (Slice Level)
--------------------------------
+SLICE LEVEL
+-----------
 
-[State Management Flow] (triggered by linc.opticstream.psoct.mosaic.enface_uploaded)
+[preview_enface_mosaic completes] --> check_slice_ready_hook
     |
     v
-[Check Slice State]
+{All mosaics_per_slice mosaics of the slice enface_stitched?}
+    |
+    +-- No --> wait for the slice's other mosaics
+    |
+    +-- Yes --> [Emit: linc.opticstream.psoct.slice.ready]  (no listener yet)
+
+SPECTRAL CLEANUP (scheduled, when delete_spectral_after_previews is on)
+------------------------------------------------------------------------
+
+[sweep-spectral-cleanup, every 5 minutes]
     |
     v
-[Update Slice Artifact]
+{Every mosaic stitched, every tile archived with its hash, every DANDI upload done,
+ no flow run for the slice active?}
     |
-    v
-{Both Mosaics Stitched?}
-    |
-    +---> [NO] -> [End]
-    |
-    +---> [YES]
-            |
-            v
-        [Emit: linc.opticstream.psoct.slice.ready]
-
-SLICE LEVEL PROCESSING
------------------------
-
-[Emit: linc.opticstream.psoct.slice.ready]
-    |
-    v
-[register_slice_flow]
-    |
-    v
-[Thruplane Registration]
-- Align normal and tilted illuminations
-- Generate 3D axis vectors
-    |
-    v
-[Emit: linc.opticstream.psoct.slice.registered]
-
-VOLUME PROCESSING (Optional)
------------------------------
-
-[process_mosaic_flow]
-    |
-    v
-{Stitch 3D Volumes?}
-    |
-    +---> [NO] -> [Skip]
-    |
-    +---> [YES]
-            |
-            v
-        [Stitch Volume Modalities] (parallel)
-        - dBI, R3D, O3D
-            |
-            v
-        [Emit: linc.opticstream.psoct.mosaic.volume_stitched]
-
-CONDITIONS SUMMARY
-==================
-
-Batch Level:
-- All Batches Processed: processed_batches == total_batches
-- Already Stitched: flag file exists OR AIP file exists
-
-Mosaic Level:
-- First Slice: mosaic_id <= 2 OR force_refresh_coords == True
-- Stitch 3D Volumes: stitch_3d_volumes == True AND volume_modalities not empty
-
-Slice Level:
-- Both Mosaics Stitched: 
-  * Normal mosaic stitched (check_mosaic_stitched_task)
-  * Tilted mosaic stitched (check_mosaic_stitched_task)
-
-EVENT CATALOG
-=============
-
-Batch Events:
-- linc.opticstream.psoct.batch.ready: Batch detected
-- linc.opticstream.psoct.batch.complexed: Complex data ready
-- linc.opticstream.psoct.batch.processed: Batch processing complete
-- linc.opticstream.psoct.batch.archived: Tiles archived
-- linc.opticstream.psoct.batch.uploaded: Batch uploaded to LINC
-
-Mosaic Events:
-- linc.opticstream.psoct.mosaic.ready: All batches processed
-- linc.opticstream.psoct.mosaic.enface_uploaded: Enface outputs uploaded
-- linc.opticstream.psoct.mosaic.volume_stitched: Volume modalities stitched
-- linc.opticstream.psoct.mosaic.volume_uploaded: Volumes uploaded
-
-Slice Events:
-- linc.opticstream.psoct.slice.ready: Both mosaics stitched
-- linc.opticstream.psoct.slice.registered: Slice registration complete
-
+    +-- Yes --> delete the slice's spectral files (en-face maps are kept)

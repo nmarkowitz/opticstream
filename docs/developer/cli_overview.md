@@ -31,14 +31,12 @@ is exposed as `opticstream` (with alias `ops`).
 
 ### `oct`
 
-- `opticstream oct setup PROJECT_NAME [--project-base-path ... --grid-size-x-normal ... --grid-size-x-tilted ... --grid-size-y ... --dandi ... --dandi-path ... --archive-path ... --interpolation {wavelength,phase_calibration} --num-workers ... --linphase-file ... --dspphase-file ... --dispcomp-file ... --dphase-file ... --acq-mosaic-map normal0deg=1,tilted15deg=2 --filename-pattern 'spectral_{image}.nii']`
+- `opticstream oct setup PROJECT_NAME [--project-base-path ... --grid-size-x-normal ... --grid-size-x-tilted ... --grid-size-y ... --dandi ... --dandi-path ... --archive-path ... --acq-mosaic-map normal0deg=1,tilted15deg=2 --filename-pattern 'spectral_{image}_{modality}.nii']`
 - `opticstream oct create-lock PROJECT_NAME`
 - `opticstream oct update-block`
-- `opticstream oct watch PROJECT_NAME FOLDER_PATH [MOSAIC_RANGES] [--slice-offset ... --stability-seconds ... --poll-interval ... --direct/--no-direct --refresh ... --force-resend --min-complex-file-size-bytes ... --verbose]`
+- `opticstream oct watch PROJECT_NAME FOLDER_PATH [MOSAIC_RANGES] [--slice-offset ... --stability-seconds ... --poll-interval ... --slice ... --mosaic ... --acquisition ... --start-image ... --refresh ... --force-resend --min-complex-file-size-bytes ... --verbose]`
 - `opticstream oct run PROJECT_NAME FOLDER_PATH [watch options ... --deployment-name ... --concurrency-limit ... --exclude ...]`
 - `opticstream oct progress PROJECT_NAME`
-- `opticstream oct deploy [--project-name ... --deployment-name ... --work-pool-name ...]`
-- `opticstream oct serve register [--project-name ... --deployment-name ...]`
 - `opticstream oct serve all PROJECT_NAME [--deployment-name ... --exclude ...]`
 - `opticstream oct state reset PROJECT_NAME [--slice N --mosaic N --batch N]`
 - `opticstream oct state mark PROJECT_NAME {slice|mosaic|batch} FIELD [VALUE] [--slice N --mosaic N --batch N]`

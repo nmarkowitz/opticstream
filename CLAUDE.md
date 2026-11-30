@@ -9,7 +9,7 @@ OpticStream is a set of Prefect 3 workflows for processing large microscopy data
 ## Commands
 
 ```bash
-uv sync --extra dev                  # install (Python >=3.11; git-pinned deps: linc-convert, nifti-zarr, psoct-toolbox)
+uv sync --extra dev                  # install (Python >=3.11; git-pinned deps: linc-convert, nifti-zarr)
 uv run pytest -ra                    # unit tests (integration tests are excluded by default via addopts)
 uv run pytest tests/test_state_guards.py::TestName::test_name   # single test
 uv run pytest -o addopts= -m integration -ra   # integration tests; need a Prefect server + Postgres:
@@ -18,13 +18,12 @@ uv run ruff check opticstream        # lint (ruff is in dev extras; no project-s
 mkdocs serve                         # docs (mkdocs.yml, docs/)
 ```
 
-`tests/matlab/*.m` are MATLAB tests for the bundled MATLAB overlay. They need a MATLAB install and are not run by CI.
 
 ## Architecture
 
-**Event-driven flow graph.** Flows do not call downstream flows directly. Each stage emits a Prefect event named `linc.opticstream.{pipeline}.{hierarchy}.{state}` (constants live in `opticstream/events/{lsm,psoct}_events.py`, and emitters in `*_event_emitters.py`). Deployments subscribe to those events through `get_event_trigger` / `create_event_deployment` (`opticstream/utils/deployment_utils.py`), and Jinja templates map the event payload into flow parameters. For example, PS-OCT runs `batch.ready → batch.complexed → batch.processed → mosaic.ready → mosaic stitch → slice.ready → …`. Uploads always run as separate event-triggered flows, so they never block compute. Deployments are registered and served through `ops lsm|oct deploy/serve`, and watchers (`ops lsm|oct watch`, `opticstream/utils/directory_watch.py`, `polling_watcher.py`) watch acquisition directories and emit the first events.
+**Event-driven flow graph.** Flows do not call downstream flows directly. Each stage emits a Prefect event named `linc.opticstream.{pipeline}.{hierarchy}.{state}` (constants live in `opticstream/events/{lsm,psoct}_events.py`, and emitters in `*_event_emitters.py`). Deployments subscribe to those events through `get_event_trigger` / `create_event_deployment` (`opticstream/utils/deployment_utils.py`), and Jinja templates map the event payload into flow parameters. For example, PS-OCT runs `batch.ready → archive → batch.archived → DANDI upload → batch.dandi_uploaded`, and `mosaic.ready → en-face stitch + Slack QC → mosaic.enface_stitched → slice.ready` (details below). Uploads always run as separate event-triggered flows, so they never block compute. Deployments are served through `ops lsm serve` / `ops oct serve all` (`ops oct run` serves and watches together), and watchers (`ops lsm|oct watch`, `opticstream/utils/directory_watch.py`, `polling_watcher.py`) watch acquisition directories and emit the first events.
 
-**Payload conventions.** Event payloads carry typed identifiers such as `mosaic_ident` and `strip_ident`, which parse into `OCTMosaicId`, `LSMStripId`, and so on. Most processing parameters come from the project's scan-config **Prefect Block**: `PSOCTScanConfig` saved as `"{project_name}-config"`, or `LSMScanConfig` saved as `"{project_name}-lsm-config"`, both in `opticstream/config/`. A payload may override only the keys whitelisted in the flow utils, e.g. `PROCESS_MOSAIC_FLOW_KWARGS_KEYS` in `opticstream/flows/psoct/utils.py`. `force_rerun` in a payload bypasses the skip guards.
+**Payload conventions.** Event payloads carry typed identifiers such as `mosaic_ident` and `strip_ident`, which parse into `OCTMosaicId`, `LSMStripId`, and so on. Most processing parameters come from the project's scan-config **Prefect Block**: `PSOCTScanConfig` saved as `"{project_name}-psoct-config"`, or `LSMScanConfig` saved as `"{project_name}-lsm-config"`, both in `opticstream/config/`. Fields removed from a config model must be added to its legacy-key drop list (`REMOVED_FIELDS` in `psoct_scan_config.py`) so saved blocks still load. `force_rerun` in a payload bypasses the skip guards.
 
 **Project state (PostgreSQL).** `opticstream/state/` stores per-project state as JSONB rows keyed by `(project_type, project_name)` and accessed through a Prefect `SqlAlchemyConnector` block (`project_state_postgres.py`). Every mutation takes a project-scoped Prefect global concurrency lock (limit 1), then loads, mutates, and saves. The services are `OCT_STATE_SERVICE` and `LSM_STATE_SERVICE`, and they expose three kinds of access:
 - `open_*`: locked context manager that yields a **mutable** model and saves on exit.
@@ -35,7 +34,15 @@ Mutable models only exist inside `open_*` scopes; use `to_view()` to take a snap
 
 **Idempotency / milestones.** Flows call `state_guards.should_skip_run` / `enter_flow_stage` to skip work that is already done or to restart it. Milestone decorators (`state/milestone_wrappers_{psoct,lsm}.py`, built on `milestone_runtime.guarded_milestone`) set a boolean field through `set_<field>()` on success and optionally emit the next event. When you add a milestone field, the state model needs matching `set_<field>` and `reset_<field>` methods. Flow hooks in `opticstream/hooks/` (such as `check_mosaic_ready_hook` and `check_slice_ready_hook`) check whether a parent level is complete and emit its `ready` event. Other hooks handle Slack notifications and publishing artifacts.
 
-**MATLAB processing.** The PS-OCT spectral → complex → volume/enface reconstruction runs MATLAB code from `psoct-toolbox` through `utils/matlab_execution.run_matlab_batch_command_or_cli`, which uses the MATLAB Engine when it is importable and falls back to `matlab -batch`. `opticstream/matlab/` is an overlay that gets prepended to the MATLAB path after the toolbox loads, so it overrides toolbox functions. Its `.m` files ship as package-data (listed explicitly in `pyproject.toml`, so a new subpackage directory must be added there). `config/pipeline_opts_builder.py` converts the scan config into the MATLAB opts struct. Stitching uses Fiji (`data_processing/stitch/fiji.py`).
+**PS-OCT chain.** There is no tile reconstruction in the pipeline: the MATLAB processing (psoct-toolbox), Fiji stitching, volume stitching and slice registration were removed, and replacement processing will subscribe to the events later (all event constants are kept, some unemitted). The steps are:
+
+1. `ops oct watch` (one watcher, `cli/oct/watch.py`) counts a tile once it has its raw spectral file **and** the acquisition's en-face maps (aip/mip/ori/ret, plus surf when mapped in `acquisition.filename_modality_map`). It emits `BATCH_READY` for each complete, stable batch and records the batch. When it records a mosaic's last batch, it emits `MOSAIC_READY` with `input_dir`, `acquisition` and `image_offset`.
+2. `BATCH_READY` → `tile_batch_archive_flow` → `BATCH_ARCHIVED` → `tile_batch_upload_flow` (milestone `dandi_uploaded`, event `BATCH_DANDI_UPLOADED`).
+3. `MOSAIC_READY` → `acquisition_preview_flow.preview_enface_mosaic`. It stitches the maps into JPEGs with linc-convert `mosaic2d`, posts them to Slack, and only then sets `enface_stitched` and emits `MOSAIC_ENFACE_STITCHED`.
+4. Its `check_slice_ready_hook` emits `SLICE_READY` once all `mosaics_per_slice` mosaics are stitched.
+5. `spectral_cleanup_flow` deletes a slice's spectral files last; every state milestone needs a `MILESTONE_RULES` entry there.
+
+`data_processing/psoct_recon` (numpy ports) and `data_processing/stitch` are kept as building blocks but are unused by the flows.
 
 **Uploads.** `tasks/dandi_upload.py` handles DANDI and LINC uploads, and `tasks/archive_file.py` handles archiving.
 
