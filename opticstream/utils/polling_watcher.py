@@ -88,9 +88,9 @@ class PollingStableWatcher(Generic[T, K]):
     def run(self, *companions: "PollingStableWatcher") -> None:
         """Poll until Ctrl+C / SIGTERM.
 
-        ``companions`` (e.g. enface previews alongside batch dispatch) are polled in
-        a background thread, so they react as soon as their files are stable instead
-        of waiting for this watcher's processing (e.g. a MATLAB batch). Their errors
+        ``companions`` (other watchers run alongside this one) are polled in a
+        background thread, so they react as soon as their files are stable instead
+        of waiting for this watcher's processing. Their errors
         are logged and never stop this watcher.
         """
         global _shutdown_requested
