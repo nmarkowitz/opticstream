@@ -28,7 +28,7 @@ class NameFormatDefaultsTests(unittest.TestCase):
         psoct = format_defaults(PSOCTScanConfigModel)
         self.assertEqual(
             psoct["archive_tile_name_format"].format(project_name="p", slice_id=3, tile_id=41, acq="normal"),
-            "p_slice-0003_tile-0041_acq-normal_OCT.nii.gz")
+            "p_sample-slice0003_acq-normal_chunk-0041_OCT.nii.gz")
         self.assertEqual(
             psoct["mosaic_enface_format"].format(project_name="p", slice_id=3, acq="normal", modality="aip"),
             "p_sample-slice0003_acq-normal_proc-aip_OCT.nii.gz")

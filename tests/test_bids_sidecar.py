@@ -78,22 +78,24 @@ class TileSidecarTests(unittest.TestCase):
         tilted = bids_sidecar.tile_sidecar(cfg, context(2), 1)["ImageAcquisitionProtocol"]
         self.assertEqual(
             normal,
-            "custom system; acquisition was performed in a snake-by-columns pattern ordered "
-            "up-right; acquisition was performed with a 2.8mm step size in X direction and "
-            "2.8mm step size in Y direction")
+            "custom system; acquisition was performed in a snake-by-rows pattern ordered "
+            "left-down; acquisition was performed with a 2.8mm step size in X direction and "
+            "2.8mm step size in Y direction; tissue imaged was still on the tissue block and "
+            "not sliced until after acquisition")
         # Tilted tiles are 200 px wide with 42% X overlap: 200 x 0.58 x 0.01 mm.
         self.assertIn("1.16mm step size in X direction and 2.8mm step size in Y", tilted)
 
     def test_mechanical_tilt_line_only_for_second_mosaic(self):
         cfg = scan_config()
         cfg.acquisition.mechanical_tilt_deg = 12.5
-        line = "; acquired at mechanical tilt of 12.5 degrees"
+        line = "; acquired at mechanical tilt of 12.5 degrees;"
         # Mosaics 1/2 are slice 1's first/second; mosaic 4 is slice 2's second.
         for mosaic_id, expected in ((1, False), (2, True), (3, False), (4, True)):
             ctx = mosaic_context_from_ids(slice_id=(mosaic_id + 1) // 2, mosaic_id=mosaic_id,
                                           mosaics_per_slice=2)
             protocol = bids_sidecar.tile_sidecar(cfg, ctx, 1)["ImageAcquisitionProtocol"]
-            self.assertEqual(protocol.endswith(line), expected, mosaic_id)
+            # The tilt sentence sits between the step sizes and the closing tissue-block note.
+            self.assertEqual(line in protocol, expected, mosaic_id)
 
     def test_array_order_for_raw_and_complex_tiles(self):
         cfg = scan_config()
@@ -103,25 +105,28 @@ class TileSidecarTests(unittest.TestCase):
         self.assertIn("B-scan (350; slow axis, Y)", raw)
         self.assertIn("4 x 350 A-lines", cplx["OtherAcquisitionParameters"])
 
-    def test_matrix_follows_snake_up_right_order(self):
+    def test_matrix_follows_snake_by_rows_left_down_order(self):
         cfg, ctx = scan_config(), context(1)
         matrix = {n: bids_sidecar.tile_sidecar(cfg, ctx, n)["ChunkTransformationMatrix"]
                   for n in range(1, 7)}
-        # 2 rows per column; one step is 350 px x 0.8 x 0.01 mm = 2.8 mm.
-        # Column 0 runs up (bottom row first), column 1 runs down, column 2 up again.
-        self.assertEqual(matrix[1], [[1, 0, 0.0], [0, 1, 2.8], [0, 0, 1]])
-        self.assertEqual(matrix[2], [[1, 0, 0.0], [0, 1, 0.0], [0, 0, 1]])
-        self.assertEqual(matrix[3], [[1, 0, 2.8], [0, 1, 0.0], [0, 0, 1]])
-        self.assertEqual(matrix[4], [[1, 0, 2.8], [0, 1, 2.8], [0, 0, 1]])
-        self.assertEqual(matrix[5][0][2], 5.6)
+        # 2 rows x 3 columns; one step is 350 px x 0.8 x 0.01 mm = 2.8 mm.
+        # Row 0 runs leftward from the last column, row 1 runs back rightward.
+        self.assertEqual(matrix[1], [[1, 0, 5.6], [0, 1, 0.0], [0, 0, 1]])
+        self.assertEqual(matrix[2], [[1, 0, 2.8], [0, 1, 0.0], [0, 0, 1]])
+        self.assertEqual(matrix[3], [[1, 0, 0.0], [0, 1, 0.0], [0, 0, 1]])
+        self.assertEqual(matrix[4], [[1, 0, 0.0], [0, 1, 2.8], [0, 0, 1]])
+        self.assertEqual(matrix[5], [[1, 0, 2.8], [0, 1, 2.8], [0, 0, 1]])
+        self.assertEqual(matrix[6], [[1, 0, 5.6], [0, 1, 2.8], [0, 0, 1]])
 
     def test_tilted_mosaic_uses_tilted_geometry(self):
         cfg = scan_config()
         # Tilted: 3 rows per column, 200 px wide tiles, 42% X overlap -> x step 1.16 mm, y step 2.8 mm.
+        # Snake by rows, left-down over 3 rows x 2 columns: tile 1 = (col 1, row 0),
+        # tile 4 = (col 1, row 1).
         matrix = bids_sidecar.tile_sidecar(cfg, context(2), 4)["ChunkTransformationMatrix"]
-        self.assertEqual(matrix, [[1, 0, 1.16], [0, 1, 0.0], [0, 0, 1]])
+        self.assertEqual(matrix, [[1, 0, 1.16], [0, 1, 2.8], [0, 0, 1]])
         first = bids_sidecar.tile_sidecar(cfg, context(2), 1)["ChunkTransformationMatrix"]
-        self.assertEqual(first[1][2], 5.6)
+        self.assertEqual(first, [[1, 0, 1.16], [0, 1, 0.0], [0, 0, 1]])
 
     def test_acquisition_parameters_filled_per_mosaic(self):
         cfg = scan_config()
@@ -155,7 +160,8 @@ class TileSidecarTests(unittest.TestCase):
         # Column/row are 1-based and match the matrix translation.
         self.assertAlmostEqual(matrix[0][2], (params["ColNumber"] - 1) * xstep)
         self.assertAlmostEqual(matrix[1][2], (params["RowNumber"] - 1) * ystep)
-        self.assertEqual((params["ColNumber"], params["RowNumber"]), (2, 2))
+        # Tile 5 of the tilted 3 x 2 grid, snake by rows left-down: column 2, row 3.
+        self.assertEqual((params["ColNumber"], params["RowNumber"]), (2, 3))
 
     def test_sidecar_path(self):
         self.assertEqual(bids_sidecar.sidecar_path("/a/x_tile-0003_OCT.nii.gz"),
