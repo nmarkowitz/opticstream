@@ -8,7 +8,6 @@ dependencies = [
     "cyclopts>=3.3.0",
     "linc-convert[all] @ git+https://github.com/nmarkowitz/linc-convert.git@835823da4a45deef3d0b2def21f752160f8163b3",
     "nifti-zarr @ git+https://github.com/calvinchai/nifti-zarr-py.git@12336420beaa023cbdd9d9e5c24e3c115687fe9a",
-    "psoct-toolbox @ git+https://github.com/calvinchai/psoct-toolbox.git@5182337044d2b7f8337ca205a33c9da3ddd69bda",
     "matplotlib>=3.10.8",
     "prefect[shell,slack,sqlalchemy]>=3.6.20",
     "dandi>=0.78.0",
@@ -49,7 +48,6 @@ override-dependencies = [
 [tool.uv.sources]
 #linc-convert = { path = "/space/megaera/1/users/kchai/linc-convert", editable = true }
 #nifti-zarr = { path = "/space/megaera/1/users/kchai/nifti-zarr", editable = true }
-#psoct-toolbox = { path = "/space/megaera/1/users/kchai/code/psoct-toolbox", editable = true }
 
 [build-system]
 requires = ["setuptools>=61", "wheel"]
@@ -58,9 +56,6 @@ build-backend = "setuptools.build_meta"
 [tool.setuptools.packages.find]
 include = ["opticstream*"]
 exclude = ["notebooks*"]
-
-[tool.setuptools.package-data]
-opticstream = ["matlab/*.m", "matlab/+psoct/+spectral/*.m", "matlab/+psoct/+internal/+opts/*.m", "matlab/+psoct/+file/*.m", "matlab/+psoct/+file/+internal/*.m", "matlab/*.md"]
 
 [tool.pytest.ini_options]
 addopts = '-m "not integration"'
