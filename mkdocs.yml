@@ -46,7 +46,6 @@ nav:
       - OCT events and state management: developer/oct_events_and_state.md
       - Prefect Variable–backed project state: developer/prefect_state_design.md
       - OCT processing hosts and deployment: developer/oct_deployment_and_hosts.md
-      - OCT MATLAB batch processing, upload, and stitching: developer/oct_matlab_and_stitching.md
       - OCT algorithms, error handling, and QC: developer/oct_algorithms_and_qc.md
       - OCT future extensions: developer/oct_future_extensions.md
   - Reference:
