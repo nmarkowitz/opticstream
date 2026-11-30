@@ -68,16 +68,17 @@ class PSOCTAcquisitionParams(BaseModel):
     filename_default_modality: str = Field(
         default="spectral", description="Modality label when filename_pattern omits {modality}, including patterns with a literal suffix.",
     )
-    filename_modality_map: Dict[str, Literal["spectral", "complex", "processed", "aip", "mip", "ori", "ret", "surf", "dbi"]] = Field(
+    filename_modality_map: Dict[str, Literal["spectral", "complex", "processed", "aip", "mip", "ori", "ret", "surf", "biref", "dbi"]] = Field(
         default_factory=lambda: {
             "spectral": "spectral",
             "processed_aip": "aip",
             "processed_mip": "mip",
             "processed_orientation": "ori",
             "processed_retardance": "ret",
-            "processed_surface_finding": "surf"
+            "processed_surface_finding": "surf",
+            "processed_biref": "biref",
         },
-        description="Map filename modality labels to processing types; e.g. rawscan: spectral, processed_aip: aip. The default matches OCTAcquisition's spectral and processed_* enface outputs; add complex/processed labels for complex input. Unknown labels are ignored. No fixed _spectral.nii suffix is required. Acquisition enface previews read the files mapped to aip, mip, ori and ret (filename_pattern needs {modality}).",
+        description="Map filename modality labels to processing types; e.g. rawscan: spectral, processed_aip: aip. The default matches OCTAcquisition's spectral and processed_* enface outputs; add complex/processed labels for complex input. Unknown labels are ignored. No fixed _spectral.nii suffix is required. Acquisition enface previews read the files mapped to aip, mip, ori and ret (filename_pattern needs {modality}); the 3D optic-axis fit also reads biref.",
     )
     orientation_units: Literal["degrees", "radians"] = Field(
         default="degrees",
@@ -288,6 +289,46 @@ class JSONParams(BaseModel):
     )
 
 
+@with_positions
+class OpticAxis3DParams(BaseModel):
+    """Two-view 3D optic-axis fit of each slice (fit-optic-axis-3d-slice, on SLICE_READY).
+
+    Runs PSOCTRec (Julia) on the acquisition's en-face tiles of the slice's normal and
+    tilted mosaics: stitch, register tilted to normal, fit the 3D axis, DEC map. Needs
+    mosaics_per_slice = 2, acquisition.mechanical_tilt_deg and labels for aip, mip, ori,
+    ret and biref in acquisition.filename_modality_map. Outputs go to
+    {project_base_path}/slice-NN/optic_axis_3d/.
+    """
+
+    model_config = ConfigDict(extra="forbid", validate_assignment=True)
+    enabled: bool = Field(
+        default=False,
+        description="Fit the 3D optic axis of each slice once all its mosaics are in (SLICE_READY)",
+    )
+    julia_path: Path = Field(
+        default=Path("/usr/pubsw/packages/julia/1.12.6/bin/julia"),
+        description="Julia executable",
+    )
+    psoctrec_project: Path | None = Field(
+        default=None,
+        description="PSOCTRec Julia project folder (PSOCTRec-linc-human-system), passed as --project",
+    )
+    julia_depot: Path | None = Field(
+        default=None,
+        description="JULIA_DEPOT_PATH with PSOCTRec's packages installed; unset uses Julia's default",
+    )
+    threads: int = Field(default=8, ge=1, description="Julia threads (-t)")
+    tissue_refractive_index: float = Field(
+        default=1.46,
+        gt=1.0,
+        description="Tissue refractive index; the tilted view's angle in tissue is asin(sin(mechanical_tilt_deg) / n)",
+    )
+    tilt_direction_deg: float = Field(
+        default=-90.0,
+        description="In-plane direction the tilted beam leans toward (PSOCTRec registration; -90 = toward -dim1)",
+    )
+
+
 # Fields of blocks saved before MATLAB processing was removed; dropped on load.
 REMOVED_FIELDS = frozenset({
     "matlab_processing_enabled",
@@ -446,6 +487,10 @@ class PSOCTScanConfigModel(BaseModel):
     zarr_config: ZarrConfig = Field(
         ...,
         description="OME-Zarr writer configuration for stitched outputs",
+    )
+    optic_axis_3d: OpticAxis3DParams = Field(
+        default_factory=OpticAxis3DParams,
+        description="Two-view 3D optic-axis fit of each slice with PSOCTRec (off by default)",
     )
 
 

@@ -8,6 +8,9 @@ from opticstream.utils.runtime_paths import chdir_to_opticstream_install_root
 from opticstream.flows.psoct.acquisition_preview_flow import (
     to_deployment as acquisition_preview_deployments,
 )
+from opticstream.flows.psoct.optic_axis_3d_flow import (
+    to_deployment as optic_axis_3d_deployments,
+)
 from opticstream.flows.psoct.spectral_cleanup_flow import (
     to_deployment as spectral_cleanup_deployments,
 )
@@ -46,6 +49,8 @@ def build_deployments(
     - BATCH_ARCHIVED -> DANDI upload (emits BATCH_DANDI_UPLOADED)
     - MOSAIC_READY -> en-face stitch + Slack QC (emits MOSAIC_ENFACE_STITCHED,
       then SLICE_READY once every mosaic of the slice is stitched)
+    - SLICE_READY -> two-view 3D optic axis with PSOCTRec, when the project's
+      optic_axis_3d.enabled is set (emits SLICE_OPTIC_AXIS_3D)
     - spectral cleanup (manual; scheduled sweep for a named project)
 
     project_name is required.
@@ -85,6 +90,16 @@ def build_deployments(
         )
     )
 
+    # ============================================================================
+    # Slice Flow Deployments
+    # ============================================================================
+    deployments.extend(
+        optic_axis_3d_deployments(
+            project_name=normalized_project_name,
+            deployment_name=deployment_name,
+            extra_tags=COMMON_TAGS,
+        )
+    )
     # The scheduled sweep needs one project; with 'all' only the manual flow is served.
     deployments.extend(spectral_cleanup_deployments(
         project_name=normalized_project_name,

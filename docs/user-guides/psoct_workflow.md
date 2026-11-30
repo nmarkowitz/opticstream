@@ -14,7 +14,9 @@ en-face maps (AIP, MIP, orientation, retardance, surface). OpticStream:
 2. archives the raw tiles (`BATCH_ARCHIVED`) and uploads them to DANDI (`BATCH_DANDI_UPLOADED`);
 3. once every batch of a mosaic is ready (`MOSAIC_READY`), stitches the mosaic's en-face maps
    into JPEGs and posts them to Slack for QC (`MOSAIC_ENFACE_STITCHED`);
-4. emits `SLICE_READY` once every mosaic of the slice is stitched.
+4. emits `SLICE_READY` once every mosaic of the slice is stitched;
+5. when the project's `optic_axis_3d.enabled` is set, fits the slice's two-view 3D optic axis
+   with PSOCTRec (`SLICE_OPTIC_AXIS_3D`; see [3D optic axis](#3d-optic-axis)).
 
 The full event chain is in [OCT events and state](../developer/oct_events_and_state.md).
 
@@ -30,7 +32,8 @@ The full event chain is in [OCT events and state](../developer/oct_events_and_st
 - **Batch level** (`OCTBatchState`): `archived` and `dandi_uploaded`.
 - **Mosaic level** (`OCTMosaicState` / `OCTMosaicStateView`): `enface_stitched`, and the
   `all_batches_ready()` helper that decides `MOSAIC_READY`.
-- **Slice level** (`OCTSliceStateView`): `all_mosaics_enface_stitched()` decides `SLICE_READY`.
+- **Slice level** (`OCTSliceStateView`): `all_mosaics_enface_stitched()` decides `SLICE_READY`;
+  `optic_axis_3d` is set by the 3D optic-axis fit.
 
 **Flow modules:**
 
@@ -38,6 +41,8 @@ The full event chain is in [OCT events and state](../developer/oct_events_and_st
 - `opticstream.flows.psoct.tile_batch_upload_flow`: DANDI upload (`BATCH_ARCHIVED`).
 - `opticstream.flows.psoct.acquisition_preview_flow`: en-face stitch and Slack QC
   (`MOSAIC_READY`).
+- `opticstream.flows.psoct.optic_axis_3d_flow`: two-view 3D optic axis of a slice
+  (`SLICE_READY`, opt-in).
 - `opticstream.flows.psoct.spectral_cleanup_flow`: deletes spectral files as a slice's last
   operation.
 
@@ -75,3 +80,56 @@ For **design intent** (stability vs readability, state gate, discovery patterns)
 [Acquisition watchers (design layer)](../concepts/acquisition_watchers.md). For
 **implementation detail** (readable checks, disk refresh scripts, config loading), see
 [LSM and OCT acquisition watchers (design)](../developer/watcher_design_lsm_oct.md).
+
+## 3D optic axis
+
+`fit-optic-axis-3d-slice` (`opticstream.flows.psoct.optic_axis_3d_flow`) runs on `SLICE_READY`,
+i.e. once every batch of every mosaic of the slice is in and previewed. It runs PSOCTRec's
+two-view fit with Julia on the acquisition's own en-face tiles. The steps are stitch, register tilted
+to normal, 3D axis, and DEC map. The Julia script ships as
+`opticstream/data_processing/optic_axis_3d/run_3daxis.jl`. When the fit succeeds, the flow sets the slice's `optic_axis_3d`
+milestone, emits `SLICE_OPTIC_AXIS_3D` and posts the DEC quick look to Slack.
+
+**Tiles.** The flow finds each tile exactly as the acquisition previews do. It reads the folder, acquisition
+label and image offset that `preview-enface-mosaic` recorded for each mosaic, through
+`acquisition.filename_pattern` and `filename_modality_map`. It reads aip, mip, ori, ret and
+**biref**, plus surf when mapped (quick looks only). It lists them in
+`slice-NN/optic_axis_3d/job/tiles.tsv` (with `settings.tsv`) for the Julia script.
+
+**Requirements:**
+
+- `mosaics_per_slice = 2` (one normal and one tilted mosaic) and `acquisition.mechanical_tilt_deg`.
+- A `filename_modality_map` label for biref. The default has `processed_biref: biref`, which matches
+  OCTAcquisition's `spectral_####_processed_biref.nii`. Blocks saved earlier need this label added.
+- OCTAcquisition settings: `SaveBirefringence` on, `OrientationMethod = 1` (circular mean) with
+  `OrientationKappa = 0.341`, and the en-face window set to surface offset 5 and depth 31. The
+  source changes are in `3d_optic-axis_calc_test/octacq_app_changes`.
+- `acquisition.grid_size_y` / `grid_size_y_tilted` give the tiles per column. PSOCTRec's
+  LincHumanSystem preset tile steps are used; a different column count than the preset (19 / 27)
+  is logged as a warning.
+
+**Config (`optic_axis_3d`):**
+
+| Field | Default | Meaning |
+|---|---|---|
+| `enabled` | false | Run the fit on `SLICE_READY` |
+| `julia_path` | `/usr/pubsw/packages/julia/1.12.6/bin/julia` | Julia executable |
+| `psoctrec_project` | — | PSOCTRec project folder (`--project`), e.g. PSOCTRec-linc-human-system |
+| `julia_depot` | — | `JULIA_DEPOT_PATH` with PSOCTRec's packages installed |
+| `threads` | 8 | Julia threads |
+| `tissue_refractive_index` | 1.46 | Tilt in tissue = asin(sin(mechanical_tilt_deg) / n) |
+| `tilt_direction_deg` | −90 | Direction the tilted beam leans (PSOCTRec registration) |
+
+**Outputs** are written to `{project_base_path}/slice-NN/optic_axis_3d/`:
+
+- `stitched/{normal,tilted}_{aip,mip,ret,ori,dn,surf}.nii.gz`
+- `registration/`
+- `fit3d/{theta_deg,alpha_deg,biref3d}.nii.gz` and the DEC map
+- `quicklook/*.png`
+- `logs/pipeline.log`
+
+Each Julia step whose outputs exist is skipped. To redo a slice, delete its `optic_axis_3d`
+folder and rerun the manual deployment `fit-optic-axis-3d-slice` with `force_rerun`.
+
+Spectral cleanup does not wait for this fit, because it reads only en-face maps, which cleanup keeps. Cleanup
+still holds off while a fit for the slice is running.

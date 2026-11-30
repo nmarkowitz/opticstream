@@ -57,6 +57,9 @@ build-backend = "setuptools.build_meta"
 include = ["opticstream*"]
 exclude = ["notebooks*"]
 
+[tool.setuptools.package-data]
+"opticstream.data_processing.optic_axis_3d" = ["*.jl"]
+
 [tool.pytest.ini_options]
 addopts = '-m "not integration"'
 testpaths = ["tests"]

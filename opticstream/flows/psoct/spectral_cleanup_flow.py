@@ -78,7 +78,12 @@ MILESTONE_RULES = {
         # preview-enface-mosaic (MOSAIC_READY -> MOSAIC_ENFACE_STITCHED).
         "enface_stitched": _always,
     },
-    "slice": {},
+    "slice": {
+        # fit-optic-axis-3d-slice (SLICE_READY -> SLICE_OPTIC_AXIS_3D). Cleanup does not wait
+        # for it: the fit reads only en-face maps, which cleanup keeps. Rule 4 still holds
+        # deletion while a fit for the slice is running.
+        "optic_axis_3d": _never,
+    },
 }
 # Levels whose processing_state must reach completed: batches (the watcher marks a
 # batch completed when it emits BATCH_READY) and mosaics (the en-face stitch marks

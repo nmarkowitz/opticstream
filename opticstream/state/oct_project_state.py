@@ -223,9 +223,13 @@ class OCTMosaicState(
 
 
 class OCTSliceStateView(OCTStateView):
-    """Readonly view for one OCT slice; mosaics are keyed by mosaic_id."""
+    """Readonly view for one OCT slice; mosaics are keyed by mosaic_id.
+
+    ``optic_axis_3d``: the two-view 3D optic axis was fitted (SLICE_OPTIC_AXIS_3D).
+    """
 
     slice_id: int = Field(..., ge=0)
+    optic_axis_3d: bool = False
     mosaics: dict[int, OCTMosaicStateView] = Field(default_factory=dict)
 
     def iter_mosaics(self) -> Iterator[OCTMosaicStateView]:
@@ -271,6 +275,14 @@ class OCTSliceState(
                 mosaic_id=mosaic_id,
             )
         return self.mosaics[mosaic_id]
+
+    def set_optic_axis_3d(self, value: bool = True) -> None:
+        self.optic_axis_3d = value
+        self.touch()
+
+    def reset_optic_axis_3d(self) -> None:
+        self.optic_axis_3d = False
+        self.touch()
 
 
 class OCTSequenceAnchor(BaseModel):

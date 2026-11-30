@@ -20,6 +20,7 @@ from opticstream.events.psoct_events import (
     MOSAIC_VOLUME_UPLOADED,
     SLICE_READY,
     SLICE_REGISTERED,
+    SLICE_OPTIC_AXIS_3D,
 )
 from opticstream.events.lsm_events import (
     STRIP_READY,

@@ -88,12 +88,13 @@ def list_names(root):
         return []
 
 
-def enface_files(config, names, *, acquisition=None, slice_id=None):
+def enface_files(config, names, *, acquisition=None, slice_id=None, modalities=MODALITIES):
     """Map (modality, image number) -> file name for the enface maps in ``names``.
 
     Names are parsed with acquisition.filename_pattern; the {modality} label is
     translated by filename_modality_map. When the pattern has {acq} or
     {slice}, only names for ``acquisition`` / ``slice_id`` are kept.
+    ``modalities`` limits the maps kept (default: the previewed ones).
     """
     error = naming_error(config)
     if error:
@@ -107,7 +108,7 @@ def enface_files(config, names, *, acquisition=None, slice_id=None):
             continue
         values = match.groupdict()
         modality = acq.filename_modality_map.get(values["modality"])
-        if modality not in MODALITIES:
+        if modality not in modalities:
             continue
         if acquisition is not None and values.get("acq", acquisition) != acquisition:
             continue
@@ -120,12 +121,14 @@ def enface_files(config, names, *, acquisition=None, slice_id=None):
     return found
 
 
-def expected_tiles(config, mosaic_ident, input_dir, acquisition, *, image_offset=0, names=None):
+def expected_tiles(config, mosaic_ident, input_dir, acquisition, *, image_offset=0, names=None,
+                   modalities=None):
     """Return exact expected paths of the mosaic's tiles, never inferring completeness from counts.
 
     ``image_offset`` shifts filename image numbers for continuously numbered
     acquisitions (tile 1 of this mosaic is image 1 + image_offset).
     ``names`` is an optional pre-read listing of ``input_dir``.
+    ``modalities`` selects the maps (default: preview_modalities(config)).
     Missing tiles get a path that does not exist, so callers see them as absent.
     """
     context = mosaic_context_from_ident(mosaic_ident, config)
@@ -135,9 +138,12 @@ def expected_tiles(config, mosaic_ident, input_dir, acquisition, *, image_offset
     root = Path(input_dir).resolve()
     if names is None:
         names = list_names(root)
-    found = enface_files(config, names, acquisition=acquisition, slice_id=mosaic_ident.slice_id)
+    if modalities is None:
+        modalities = preview_modalities(config)
+    found = enface_files(config, names, acquisition=acquisition, slice_id=mosaic_ident.slice_id,
+                         modalities=modalities)
     result = {}
-    for modality in preview_modalities(config):
+    for modality in modalities:
         paths = {}
         for index in indices:
             image = index + 1 + image_offset

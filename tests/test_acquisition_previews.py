@@ -31,7 +31,7 @@ def test_default_modality_map_matches_acquisition_outputs():
     assert params.filename_modality_map == {
         "spectral": "spectral", "processed_aip": "aip", "processed_mip": "mip",
         "processed_orientation": "ori", "processed_retardance": "ret",
-        "processed_surface_finding": "surf"}
+        "processed_surface_finding": "surf", "processed_biref": "biref"}
 
 
 class PreviewTests(unittest.TestCase):

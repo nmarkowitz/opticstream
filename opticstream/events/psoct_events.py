@@ -32,3 +32,4 @@ MOSAIC_ENFACE_UPLOADED = "linc.opticstream.psoct.mosaic.enface_uploaded"  # Not 
 # Slice-Level Events
 SLICE_READY = "linc.opticstream.psoct.slice.ready"  # All mosaics of the slice are en-face stitched
 SLICE_REGISTERED = "linc.opticstream.psoct.slice.registered"  # Not emitted: slice registration complete
+SLICE_OPTIC_AXIS_3D = "linc.opticstream.psoct.slice.optic_axis_3d"  # Two-view 3D optic axis fitted (triggered by SLICE_READY)
