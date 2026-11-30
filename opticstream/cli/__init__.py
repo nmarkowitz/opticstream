@@ -5,8 +5,7 @@ opticstream.cli package
 
 This package implements the Cyclopts-based command-line interface for
 opticstream. The root App and subgroups are defined in `root`, while
-individual commands are registered in sibling modules (e.g. deploy_cmds,
-utils_cmds).
+individual commands are registered in sibling modules (e.g. utils_cmds).
 """
 
 from .root import app
