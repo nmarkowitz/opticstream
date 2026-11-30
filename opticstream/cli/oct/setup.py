@@ -7,8 +7,6 @@ from __future__ import annotations
 import logging
 import warnings
 from pathlib import Path
-from typing import Literal
-
 
 from opticstream.cli.oct import oct_cli
 from opticstream.config.constants import DANDI_API_TOKEN_BLOCK_NAME
@@ -24,10 +22,6 @@ if not logging.getLogger().handlers:
         datefmt="%Y-%m-%d %H:%M:%S",
     )
 logger = logging.getLogger(__name__)
-
-_DEFAULT_MASK_NORMAL = 60.0
-_DEFAULT_MASK_TILTED = 55.0
-
 
 def parse_acq_mosaic_map(value: str) -> dict[str, int]:
     """
@@ -125,12 +119,6 @@ def setup(
     dandi: str | None = DANDI_API_TOKEN_BLOCK_NAME,
     dandi_path: Path | None = None,
     archive_path: Path | None = None,
-    interpolation: Literal["wavelength", "phase_calibration"] | None = None,
-    num_workers: int | None = None,
-    linphase_file: Path | None = None,
-    dspphase_file: Path | None = None,
-    dispcomp_file: Path | None = None,
-    dphase_file: Path | None = None,
     acq_mosaic_map: str | None = None,
     filename_pattern: str | None = None,
     body_part_details: str | None = None,
@@ -155,24 +143,11 @@ def setup(
         Local dandiset path (``dandiset_path``).
     archive_path
         Archive root for raw tiles; unset disables archiving.
-    interpolation
-        Spectral interpolation method.
-    num_workers
-        MATLAB parallel pool size for spectral-to-processed batches.
-    linphase_file
-        .mat file with variable ``linPhase``.
-    dspphase_file
-        .mat file with variable ``dspPhase``; also enables
-        ``phase_calibration_dispersion``.
-    dispcomp_file
-        Dispersion compensation file.
-    dphase_file
-        .mat file with variable ``dphase``.
     acq_mosaic_map
         Acquisition label -> mosaic slot, e.g. ``normal=1,tilted=2`` or
         ``"{normal: 1, tilted: 2}"``.
     filename_pattern
-        Input filename template; unset uses ``spectral_{image}.nii``, one
+        Input filename template; unset uses ``spectral_{image}_{modality}.nii``, one
         continuous numbering across mosaics and slices. Requires ``{image}``;
         optional ``{slice}``, ``{acq}``, ``{subject}``, ``{modality}``,
         ``{extension}``. Quote it in the shell, e.g.
@@ -201,18 +176,6 @@ def setup(
     if filename_pattern:
         acquisition["filename_pattern"] = filename_pattern
 
-    processing_overrides = {
-        "interpolation_method": interpolation,
-        "matlab_num_workers": num_workers,
-        "lin_phase_file": linphase_file,
-        "dsp_phase_file": dspphase_file,
-        "disp_comp_file": dispcomp_file,
-        "dphase_file": dphase_file,
-    }
-    processing = {k: v for k, v in processing_overrides.items() if v is not None}
-    if dspphase_file is not None:
-        processing["phase_calibration_dispersion"] = True
-
     json_params: dict = {}
     if body_part_details is not None:
         json_params["BodyPartDetails"] = body_part_details
@@ -221,10 +184,7 @@ def setup(
         project_name=project_name if project_name else Path("."),
         project_base_path=project_base_path if project_base_path else Path("."),
         acquisition=acquisition,
-        processing=processing,
         json_params=json_params,
-        mask_threshold_normal=_DEFAULT_MASK_NORMAL,
-        mask_threshold_tilted=_DEFAULT_MASK_TILTED,
         dandiset_path=dandi_path,
         dandi_api_key=load_dandi_api_key(dandi),
         archive_path=archive_path,

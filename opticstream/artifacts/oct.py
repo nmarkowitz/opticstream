@@ -39,12 +39,11 @@ class OCTBatchProgressSummary:
     total_batches: int
     started: int
     archived: int
-    enface_processed: int
-    uploaded: int
+    dandi_uploaded: int
 
     @property
     def progress_pct(self) -> float:
-        return pct(self.enface_processed, self.total_batches)
+        return pct(self.archived, self.total_batches)
 
 
 def summarize_oct_batches(
@@ -52,12 +51,11 @@ def summarize_oct_batches(
 ) -> OCTBatchProgressSummary:
     total = len(batches)
     if total == 0:
-        return OCTBatchProgressSummary(0, 0, 0, 0, 0)
+        return OCTBatchProgressSummary(0, 0, 0, 0)
     started = sum(1 for b in batches if b.processing_state != ProcessingState.PENDING)
     archived = sum(1 for b in batches if b.archived)
-    enface = sum(1 for b in batches if b.enface_processed)
-    uploaded = sum(1 for b in batches if b.uploaded)
-    return OCTBatchProgressSummary(total, started, archived, enface, uploaded)
+    uploaded = sum(1 for b in batches if b.dandi_uploaded)
+    return OCTBatchProgressSummary(total, started, archived, uploaded)
 
 
 # ---------------------------------------------------------------------------
@@ -85,9 +83,6 @@ class OCTProjectTableStats:
     total_mosaics: int
     complete_mosaics: int
     enface_stitched_count: int
-    enface_uploaded_count: int
-    volume_stitched_count: int
-    volume_uploaded_count: int
 
 
 def summarize_oct_project_table_rows(
@@ -97,19 +92,13 @@ def summarize_oct_project_table_rows(
     complete_mosaics = sum(
         1
         for row in table
-        if row["Enface processed"] == row["Total Batches"] and row["Total Batches"] > 0
+        if row["Archived"] == row["Total Batches"] and row["Total Batches"] > 0
     )
     enface_stitched_count = sum(1 for row in table if row["Enface Stitched"] == "✅")
-    enface_uploaded_count = sum(1 for row in table if row["Enface uploaded"] == "✅")
-    volume_stitched_count = sum(1 for row in table if row["3D Volume Stitched"] == "✅")
-    volume_uploaded_count = sum(1 for row in table if row["3D Volume Uploaded"] == "✅")
     return OCTProjectTableStats(
         total_mosaics=total_mosaics,
         complete_mosaics=complete_mosaics,
         enface_stitched_count=enface_stitched_count,
-        enface_uploaded_count=enface_uploaded_count,
-        volume_stitched_count=volume_stitched_count,
-        volume_uploaded_count=volume_uploaded_count,
     )
 
 
@@ -119,8 +108,8 @@ def build_oct_mosaic_batch_status_table_rows(
     """
     One row per batch (sorted by batch id); columns are batch index and per-batch flags only.
 
-    Mosaic-level milestones (enface stitched, enface uploaded, volume stitched/uploaded) appear
-    on the **all-mosaics** project table, not here.
+    The mosaic-level milestone (enface stitched) appears on the **all-mosaics**
+    project table, not here.
     """
     rows: list[dict[str, Any]] = []
     for batch_id in sorted(mosaic_view.batches.keys()):
@@ -129,11 +118,8 @@ def build_oct_mosaic_batch_status_table_rows(
             {
                 "Batch": batch_id,
                 "Processing": b.processing_state.value,
-                "Enface processed": bool_cell_emoji(b.enface_processed),
-                "Volume processed": bool_cell_emoji(b.volume_processed),
-                "Complexed": bool_cell_emoji(b.complexed),
                 "Archived": bool_cell_emoji(b.archived),
-                "Batch uploaded": bool_cell_emoji(b.uploaded),
+                "DANDI uploaded": bool_cell_emoji(b.dandi_uploaded),
             }
         )
     return rows
@@ -146,10 +132,10 @@ def build_oct_mosaic_description(
     summary: OCTBatchProgressSummary,
 ) -> str:
     status_text = (
-        "✅ COMPLETE - All batches enface-processed"
+        "✅ COMPLETE - All batches archived"
         if summary.total_batches > 0
-        and summary.enface_processed == summary.total_batches
-        else "⏳ IN PROGRESS - Processing batches..."
+        and summary.archived == summary.total_batches
+        else "⏳ IN PROGRESS - Archiving batches..."
     )
     return f"""Mosaic {mosaic_id} Processing Progress
 
@@ -158,7 +144,7 @@ Mosaic ID: {mosaic_id}
 Last Updated: {timestamp_str()}
 
 The table lists each batch (rows) with processing state; flags use ✅ / ❌.
-Batch uploaded is per-batch DANDI upload. Mosaic-level upload/stitch status is on the all-mosaics artifact.
+DANDI uploaded is the per-batch upload of the archived raw tiles. Mosaic-level stitch status is on the all-mosaics artifact.
 
 Status: {status_text}
 
@@ -173,12 +159,8 @@ def build_oct_project_mosaic_row(mosaic_view: OCTMosaicStateView) -> dict[str, A
         "Total Batches": s.total_batches,
         "Started": s.started,
         "Archived": s.archived,
-        "Enface processed": s.enface_processed,
-        "Uploaded": s.uploaded,
+        "DANDI uploaded": s.dandi_uploaded,
         "Enface Stitched": "✅" if mosaic_view.enface_stitched else "⏳",
-        "Enface uploaded": "✅" if mosaic_view.enface_uploaded else "⏳",
-        "3D Volume Stitched": "✅" if mosaic_view.volume_stitched else "⏳",
-        "3D Volume Uploaded": "✅" if mosaic_view.volume_uploaded else "⏳",
     }
 
 
@@ -197,9 +179,6 @@ Last Updated: {timestamp_str()}
 Summary:
 - Complete Mosaics: {s.complete_mosaics}/{s.total_mosaics}
 - Enface Stitched: {s.enface_stitched_count}/{s.total_mosaics}
-- Enface uploaded: {s.enface_uploaded_count}/{s.total_mosaics}
-- 3D Volume Stitched: {s.volume_stitched_count}/{s.total_mosaics}
-- 3D Volume Uploaded: {s.volume_uploaded_count}/{s.total_mosaics}
 """
 
 
@@ -242,9 +221,9 @@ def publish_oct_mosaic_artifact(
     )
     publish_table_artifact(key=artifact_key, table=table_data, description=description)
     logger.info(
-        "Updated artifact %s: %s/%s batches enface-processed (%.1f%%)",
+        "Updated artifact %s: %s/%s batches archived (%.1f%%)",
         artifact_key,
-        summary.enface_processed,
+        summary.archived,
         summary.total_batches,
         summary.progress_pct,
     )
@@ -286,14 +265,10 @@ def publish_oct_project_artifact(
     publish_table_artifact(key=artifact_key, table=table_data, description=description)
     stats = summarize_oct_project_table_rows(table_data)
     logger.info(
-        "Updated unified artifact %s: %s mosaics, %s complete, %s enface stitched, "
-        "%s enface uploaded, %s volume stitched, %s volume uploaded",
+        "Updated unified artifact %s: %s mosaics, %s complete, %s enface stitched",
         artifact_key,
         stats.total_mosaics,
         stats.complete_mosaics,
         stats.enface_stitched_count,
-        stats.enface_uploaded_count,
-        stats.volume_stitched_count,
-        stats.volume_uploaded_count,
     )
     return artifact_key

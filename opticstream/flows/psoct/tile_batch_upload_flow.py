@@ -11,8 +11,7 @@ from opticstream.hooks.publish_hooks import (
 )
 from opticstream.events import (
     BATCH_ARCHIVED,
-    BATCH_COMPLEX_ARCHIVED,
-    BATCH_UPLOADED,
+    BATCH_DANDI_UPLOADED,
     get_event_trigger,
 )
 from opticstream.flows.psoct.utils import (
@@ -34,7 +33,7 @@ from opticstream.utils.upload_settings import upload_flow_enabled
     on_failure=[slack_notification_hook],
 )
 @upload_flow_enabled
-@oct_batch_processing_milestone(field_name="uploaded", success_event=BATCH_UPLOADED)
+@oct_batch_processing_milestone(field_name="dandi_uploaded", success_event=BATCH_DANDI_UPLOADED)
 def upload_to_dandi_tile_batch(
     batch_id: OCTBatchId,
     file_list: list[Path],
@@ -44,26 +43,11 @@ def upload_to_dandi_tile_batch(
     dandi_api_key: Secret | None = None,
     force_rerun: bool = False,
 ) -> None:
-    _upload_files(batch_id, file_list, dandi_instance, realpath, dandi_api_key)
+    """Upload a batch's archived raw tiles (and BIDS sidecars) to DANDI.
 
-
-@flow(
-    flow_run_name="upload-complex-to-dandi-batch-{batch_id}",
-    on_completion=[publish_oct_mosaic_hook, publish_oct_project_hook],
-    on_failure=[slack_notification_hook],
-)
-@upload_flow_enabled
-@oct_batch_processing_milestone(field_name="complex_uploaded")
-def upload_complex_to_dandi_tile_batch(
-    batch_id: OCTBatchId,
-    file_list: list[Path],
-    *,
-    dandi_instance: str = "dandi",
-    realpath: bool = True,
-    dandi_api_key: Secret | None = None,
-    force_rerun: bool = False,
-) -> None:
-    """Upload a batch's archived complex tiles (tracked apart from the raw-tile upload)."""
+    Triggered by BATCH_ARCHIVED; on success sets the batch's ``dandi_uploaded``
+    milestone and emits BATCH_DANDI_UPLOADED.
+    """
     _upload_files(batch_id, file_list, dandi_instance, realpath, dandi_api_key)
 
 
@@ -93,18 +77,6 @@ def upload_to_dandi_batch_event_flow(payload: Dict[str, Any]) -> None:
     )
 
 
-@flow
-def upload_complex_to_dandi_batch_event_flow(payload: Dict[str, Any]) -> None:
-    batch_ident = batch_ident_from_payload(payload)
-    cfg = load_scan_config_for_payload(payload)
-    return upload_complex_to_dandi_tile_batch(
-        batch_id=batch_ident,
-        file_list=path_list_from_payload(payload),
-        dandi_api_key=cfg.dandi_api_key,
-        force_rerun=force_rerun_from_payload(payload),
-    )
-
-
 def to_deployment(
     *,
     project_name: Optional[str] = None,
@@ -115,7 +87,6 @@ def to_deployment(
     Create both deployments:
     - manual `upload_to_dandi_tile_batch` (ad-hoc reruns)
     - event-driven DANDI upload (triggered by BATCH_ARCHIVED)
-    - event-driven complex-tile DANDI upload (triggered by BATCH_COMPLEX_ARCHIVED)
     """
     manual = upload_to_dandi_tile_batch.to_deployment(
         name=deployment_name,
@@ -126,9 +97,4 @@ def to_deployment(
         tags=["event-driven", "tile-batch", "upload-to-dandi", *list(extra_tags)],
         triggers=[get_event_trigger(BATCH_ARCHIVED, project_name=project_name)],
     )
-    complex_event = upload_complex_to_dandi_batch_event_flow.to_deployment(
-        name=deployment_name,
-        tags=["event-driven", "tile-batch", "upload-to-dandi", "complex", *list(extra_tags)],
-        triggers=[get_event_trigger(BATCH_COMPLEX_ARCHIVED, project_name=project_name)],
-    )
-    return [manual, event, complex_event]
+    return [manual, event]

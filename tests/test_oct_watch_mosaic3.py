@@ -41,7 +41,6 @@ def test_discover_three_mosaic_candidates_groups_by_derived_mosaic(tmp_path: Pat
         slice_offset=0,
         batch_size=3,
         scan_config=_scan_config_for_mosaic3(grid_size_x=3),
-        direct=True,
         force_resend=False,
     )
 

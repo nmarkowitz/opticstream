@@ -1,10 +1,15 @@
-"""Batch and acquisition QC previews from externally produced enface tiles.
+"""Mosaic en-face stitch and Slack QC from the acquisition's own en-face tiles.
+
+MOSAIC_READY (emitted by `ops oct watch` once every batch of a mosaic is ready)
+triggers preview-enface-mosaic. It stitches the mosaic's aip, mip, ori, ret (and
+surf, when mapped) tiles into JPEGs with linc-convert, posts them to Slack, sets the
+mosaic's enface_stitched milestone and emits MOSAIC_ENFACE_STITCHED. Its completion
+hook emits SLICE_READY once every mosaic of the slice is stitched.
 
 The maps are found through the project's input naming: acquisition.filename_pattern
 (with a {modality} placeholder) and filename_modality_map labels mapped to aip, mip,
-ori and ret (required) and surf (when mapped). Only JPEGs are written. No processing
-milestones are mutated. Local manifests permit resumable previews. Run only one
-preview watcher for a given project/slice/mosaic at a time.
+ori and ret (required) and surf (when mapped). Only JPEGs are written. A local
+progress.json checkpoints stitched and uploaded modalities, so a rerun resumes.
 """
 import hashlib
 import json
@@ -15,12 +20,31 @@ import time
 
 import nibabel as nib
 import numpy as np
-from prefect import flow, task
+from typing import Any
+
+from prefect import flow, get_run_logger, task
 import yaml
 
 from opticstream.config.psoct_scan_config import PSOCTScanConfigModel
-from opticstream.flows.psoct.utils import get_slice_paths, mosaic_context_from_ident
-from opticstream.state.oct_project_state import OCTMosaicId
+from opticstream.events import MOSAIC_READY, get_event_trigger
+from opticstream.events.psoct_event_emitters import emit_mosaic_psoct_event
+from opticstream.events.psoct_events import MOSAIC_ENFACE_STITCHED
+from opticstream.flows.psoct.utils import (
+    get_slice_paths,
+    load_scan_config_for_payload,
+    mosaic_context_from_ident,
+    mosaic_ident_from_payload,
+)
+from opticstream.hooks.check_slice_ready_hook import check_slice_ready_hook
+from opticstream.hooks.publish_hooks import publish_oct_mosaic_hook, publish_oct_project_hook
+from opticstream.hooks.slack_notification_hook import slack_notification_hook
+from opticstream.state.milestone_wrappers_psoct import oct_mosaic_processing_milestone
+from opticstream.state.oct_project_state import OCT_STATE_SERVICE, OCTMosaicId
+from opticstream.state.state_guards import (
+    enter_flow_stage,
+    force_rerun_from_payload,
+    should_skip_run,
+)
 from opticstream.tasks.slack_notification import enface_order_line, upload_multiple_files_to_slack
 from opticstream.utils.oct_input_naming import compile_pattern
 from opticstream.utils.slack_settings import slack_notifications_enabled
@@ -30,8 +54,8 @@ REQUIRED_MODALITIES = ("aip", "mip", "ori", "ret")
 OPTIONAL_MODALITIES = ("surf",)
 MODALITIES = REQUIRED_MODALITIES + OPTIONAL_MODALITIES
 
-# linc-convert traversal of the acquisition grid: strips of grid_size_y tiles run
-# along columns, snaking, starting bottom-left. The same for every scanner.
+# linc-convert traversal of the acquisition grid: strips of grid_size_y tiles,
+# snake by rows, starting at the left and going down. The same for every scanner.
 GRID_TYPE = "snake-by-rows"
 GRID_ORDER = "left-down"
 
@@ -96,9 +120,8 @@ def enface_files(config, names, *, acquisition=None, slice_id=None):
     return found
 
 
-def expected_tiles(config, mosaic_ident, input_dir, acquisition, batch_id=None, *,
-                   image_offset=0, names=None):
-    """Return exact expected paths, never infer completeness from file counts.
+def expected_tiles(config, mosaic_ident, input_dir, acquisition, *, image_offset=0, names=None):
+    """Return exact expected paths of the mosaic's tiles, never inferring completeness from counts.
 
     ``image_offset`` shifts filename image numbers for continuously numbered
     acquisitions (tile 1 of this mosaic is image 1 + image_offset).
@@ -108,9 +131,7 @@ def expected_tiles(config, mosaic_ident, input_dir, acquisition, batch_id=None, 
     context = mosaic_context_from_ident(mosaic_ident, config)
     rows = context.grid_size_y(config)
     columns = context.grid_size_x(config)
-    if batch_id is not None and not 1 <= batch_id <= columns:
-        raise ValueError(f"batch_id must be between 1 and {columns}")
-    indices = range(columns * rows) if batch_id is None else range((batch_id - 1) * rows, batch_id * rows)
+    indices = range(columns * rows)
     root = Path(input_dir).resolve()
     if names is None:
         names = list_names(root)
@@ -143,16 +164,13 @@ def preview_dir(config, mosaic_ident):
     return slice_path / "acquisition_previews"
 
 
-def preview_path(config, mosaic_ident, batch_id, name):
-    """Scope-prefixed file, e.g. ``mosaic_001_aip.jpg`` or ``mosaic_001_batch_0003_aip.jpg``."""
-    prefix = f"mosaic_{mosaic_ident.mosaic_id:03d}"
-    if batch_id is not None:
-        prefix += f"_batch_{batch_id:04d}"
-    return preview_dir(config, mosaic_ident) / f"{prefix}_{name}"
+def preview_path(config, mosaic_ident, name):
+    """Mosaic-prefixed file, e.g. ``mosaic_001_aip.jpg``."""
+    return preview_dir(config, mosaic_ident) / f"mosaic_{mosaic_ident.mosaic_id:03d}_{name}"
 
 
-def progress_path(config, mosaic_ident, batch_id=None):
-    return preview_path(config, mosaic_ident, batch_id, "progress.json")
+def progress_path(config, mosaic_ident):
+    return preview_path(config, mosaic_ident, "progress.json")
 
 
 def read_progress(path, signature):
@@ -229,7 +247,7 @@ def tile_config(config, files, shape, overlap, out, per_strip=None):
 
 @task
 def stitch_preview_modality(config: PSOCTScanConfigModel, files: dict[int, Path],
-                            modality: str, output: Path, batch_id: int | None = None,
+                            modality: str, output: Path,
                             per_strip: int | None = None,
                             overlap: tuple[float, float] | None = None) -> Path:
     """Stitch acquisition tiles in place with linc-convert generate_tile_config + mosaic2d.
@@ -286,20 +304,27 @@ def stitch_preview_modality(config: PSOCTScanConfigModel, files: dict[int, Path]
     return output
 
 
-def run_preview(config, mosaic_ident, input_dir, acquisition, batch_id=None, *, image_offset=0):
-    files =expected_tiles(config, mosaic_ident, input_dir, acquisition, batch_id,
-                           image_offset=image_offset)
+def run_preview(config, mosaic_ident, input_dir, acquisition, *, image_offset=0):
+    """Stitch the mosaic's en-face JPEGs and post them to Slack; returns modality -> JPEG path.
+
+    Raises when a tile is missing or changes while stitching, or when a Slack upload
+    fails (successful stitches and uploads are checkpointed in progress.json).
+    """
+    files = expected_tiles(config, mosaic_ident, input_dir, acquisition, image_offset=image_offset)
+    missing = [str(path) for paths in files.values() for path in paths.values() if not path.is_file()]
+    if missing:
+        raise FileNotFoundError(f"{len(missing)} en-face tiles missing, e.g. {missing[0]}")
     signature = fingerprint(config, files)
-    progress_file = progress_path(config, mosaic_ident, batch_id)
+    progress_file = progress_path(config, mosaic_ident)
     progress = read_progress(progress_file, signature)
     modalities = list(files)
-    outputs = {m: preview_path(config, mosaic_ident, batch_id, f"{m}.jpg") for m in modalities}
+    outputs = {m: preview_path(config, mosaic_ident, f"{m}.jpg") for m in modalities}
     context = mosaic_context_from_ident(mosaic_ident, config)
     per_strip = context.grid_size_y(config)
     for modality in modalities:
         output = outputs[modality]
         if modality not in progress["stitched"] or not output.exists():
-            stitch_preview_modality(config, files[modality], modality, output, batch_id,
+            stitch_preview_modality(config, files[modality], modality, output,
                                     per_strip=per_strip, overlap=context.tile_overlap(config))
             if fingerprint(config, files) != signature:
                 raise RuntimeError("Acquisition files changed while stitching; wait for stability and retry")
@@ -310,8 +335,7 @@ def run_preview(config, mosaic_ident, input_dir, acquisition, batch_id=None, *, 
         remaining = [m for m in modalities if m not in progress["uploaded"]]
         if remaining:
             paths = [str(outputs[m]) for m in remaining]
-            scope = "full acquisition" if batch_id is None else f"batch {batch_id}"
-            label = f"{mosaic_ident.project_name}, slice {mosaic_ident.slice_id}, mosaic {mosaic_ident.mosaic_id}, {acquisition}, {scope}"
+            label = f"{mosaic_ident.project_name}, slice {mosaic_ident.slice_id}, mosaic {mosaic_ident.mosaic_id}, {acquisition}"
             results = upload_multiple_files_to_slack(filepaths=paths,
                 titles=[f"{label} - {m.upper()}" for m in remaining],
                 initial_comment=f"{label}\n{enface_order_line(remaining)}")
@@ -321,32 +345,82 @@ def run_preview(config, mosaic_ident, input_dir, acquisition, batch_id=None, *, 
             save_progress(progress_file, progress)
             if any(not results.get(path) for path in paths):
                 raise RuntimeError("Some preview Slack uploads failed; successful uploads are checkpointed")
-    if batch_id is None:
-        # Where this mosaic's tiles are, for delete-slice-spectral.
-        progress.update(complete=True, source=dict(
-            input_dir=str(Path(input_dir).resolve()), acquisition=acquisition,
-            image_offset=image_offset, tiles=len(files[modalities[0]])))
-        save_progress(progress_file, progress)
+    # Where this mosaic's tiles are, for delete-slice-spectral.
+    progress.update(complete=True, source=dict(
+        input_dir=str(Path(input_dir).resolve()), acquisition=acquisition,
+        image_offset=image_offset, tiles=len(files[modalities[0]])))
+    save_progress(progress_file, progress)
     return {m: str(outputs[m]) for m in modalities}
 
 
-@flow(name="preview-enface-batch")
-def preview_enface_batch(config: PSOCTScanConfigModel, mosaic_ident: OCTMosaicId,
-                          input_dir: Path, acquisition: str, batch_id: int,
-                          image_offset: int = 0):
-    return run_preview(config, mosaic_ident, input_dir, acquisition, batch_id,
-                       image_offset=image_offset)
+def _emit_enface_stitched(mosaic_ident: OCTMosaicId, outputs: dict[str, str]) -> None:
+    emit_mosaic_psoct_event(MOSAIC_ENFACE_STITCHED, mosaic_ident,
+                            extra_payload={"enface_outputs": outputs})
+    get_run_logger().info("Emitted %s for %s", MOSAIC_ENFACE_STITCHED, mosaic_ident)
 
 
-@flow(name="preview-enface-acquisition")
-def preview_enface_acquisition(config: PSOCTScanConfigModel, mosaic_ident: OCTMosaicId,
-                                input_dir: Path, acquisition: str, image_offset: int = 0):
-    # Spectral files are deleted later by sweep-spectral-cleanup, once everything
-    # else for the slice is done.
-    return run_preview(config, mosaic_ident, input_dir, acquisition,
-                       image_offset=image_offset)
+@oct_mosaic_processing_milestone(field_name="enface_stitched", on_success=_emit_enface_stitched)
+def stitch_mosaic_enfaces(*, mosaic_ident: OCTMosaicId, config: PSOCTScanConfigModel,
+                          input_dir: Path, acquisition: str, image_offset: int = 0,
+                          force_rerun: bool = False) -> dict[str, str]:
+    """run_preview as the enface_stitched milestone; on success emits MOSAIC_ENFACE_STITCHED."""
+    return run_preview(config, mosaic_ident, input_dir, acquisition, image_offset=image_offset)
 
 
-def to_deployment(*, deployment_name="local", extra_tags=()):
-    return [f.to_deployment(name=deployment_name, tags=["acquisition-preview", *extra_tags], concurrency_limit=1)
-            for f in (preview_enface_batch, preview_enface_acquisition)]
+@flow(
+    name="preview-enface-mosaic",
+    flow_run_name="preview-enface-{mosaic_ident}",
+    on_completion=[check_slice_ready_hook, publish_oct_mosaic_hook, publish_oct_project_hook],
+    on_failure=[slack_notification_hook],
+)
+def preview_enface_mosaic(config: PSOCTScanConfigModel, mosaic_ident: OCTMosaicId,
+                          input_dir: Path, acquisition: str, image_offset: int = 0,
+                          force_rerun: bool = False):
+    """Stitch a mosaic's en-face maps, post them to Slack, emit MOSAIC_ENFACE_STITCHED.
+
+    ``input_dir`` holds the acquisition's en-face tiles; with continuous numbering,
+    tile 1 of this mosaic is image ``1 + image_offset``. A mosaic already completed
+    is skipped unless ``force_rerun``. Spectral files are deleted later by
+    sweep-spectral-cleanup, once everything else for the slice is done.
+    """
+    mosaic_view = OCT_STATE_SERVICE.peek_mosaic(mosaic_ident=mosaic_ident)
+    decision = enter_flow_stage(mosaic_view, force_rerun=force_rerun, skip_if_running=False,
+                                item_ident=mosaic_ident)
+    if should_skip_run(decision):
+        return None
+    try:
+        outputs = stitch_mosaic_enfaces(mosaic_ident=mosaic_ident, config=config,
+                                        input_dir=Path(input_dir), acquisition=acquisition,
+                                        image_offset=image_offset, force_rerun=force_rerun)
+    except Exception:
+        with OCT_STATE_SERVICE.open_mosaic(mosaic_ident=mosaic_ident) as mosaic:
+            mosaic.mark_failed()
+        raise
+    with OCT_STATE_SERVICE.open_mosaic(mosaic_ident=mosaic_ident) as mosaic:
+        mosaic.mark_completed()
+    return outputs
+
+
+@flow
+def preview_enface_mosaic_event_flow(payload: dict[str, Any]):
+    """Event-driven wrapper for ``preview_enface_mosaic``, triggered by MOSAIC_READY."""
+    return preview_enface_mosaic(
+        config=load_scan_config_for_payload(payload),
+        mosaic_ident=mosaic_ident_from_payload(payload),
+        input_dir=Path(payload["input_dir"]),
+        acquisition=str(payload["acquisition"]),
+        image_offset=int(payload.get("image_offset", 0)),
+        force_rerun=force_rerun_from_payload(payload),
+    )
+
+
+def to_deployment(*, project_name=None, deployment_name="local", extra_tags=()):
+    """Manual preview-enface-mosaic (reruns) and its MOSAIC_READY-triggered event flow."""
+    tags = ["acquisition-preview", "mosaic", *extra_tags]
+    manual = preview_enface_mosaic.to_deployment(
+        name=deployment_name, tags=tags, concurrency_limit=1)
+    event = preview_enface_mosaic_event_flow.to_deployment(
+        name=deployment_name, tags=["event-driven", *tags],
+        triggers=[get_event_trigger(MOSAIC_READY, project_name=project_name)],
+        concurrency_limit=1)
+    return [manual, event]

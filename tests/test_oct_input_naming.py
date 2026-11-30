@@ -10,6 +10,16 @@ from opticstream.cli.oct.watch import OCTWatcherService
 
 
 PATTERN = "sub-{subject}_sample-slice{slice}_chunk-{image}_acq-{acq}_{modality}{extension}"
+# OCTAcquisition's en-face map labels (the default filename_modality_map).
+MAP_LABELS = ("processed_aip", "processed_mip", "processed_orientation",
+              "processed_retardance", "processed_surface_finding")
+
+
+def write_with_maps(folder, spectral_name, label="spectral", map_name=None):
+    """A raw tile and its en-face maps: the watcher batches a tile only once all exist."""
+    map_name = map_name or (lambda m: spectral_name.replace(label, m))
+    for name in [spectral_name] + [map_name(m) for m in MAP_LABELS]:
+        (Path(folder) / name).write_bytes(b"\0" * (100 * 1024))
 
 
 class InputNamingTests(unittest.TestCase):
@@ -92,13 +102,16 @@ class InputNamingTests(unittest.TestCase):
         for pattern, name, mosaic in [(PATTERN, "sub-X_sample-slice037_chunk-0041_acq-normal0deg_spectral.nii", 73),
                                       (None, "mosaic_001_image_0041_spectral_0041.nii", 1)]:
             with TemporaryDirectory() as folder:
-                path = Path(folder) / name
-                path.write_bytes(b"\0" * (100 * 1024))
+                if pattern is None:
+                    (Path(folder) / name).write_bytes(b"\0" * (100 * 1024))
+                else:
+                    write_with_maps(folder, name)
                 watcher = OCTWatcherService(project_name="test", folder_path=Path(folder),
                     project_base_path=folder, mosaic_ranges=[(1, 100)], slice_offset=0,
                     batch_size=1, scan_config=SimpleNamespace(acquisition=self.acquisition(filename_pattern=pattern), mosaics_per_slice=2),
-                    direct=True, force_resend=False)
-                files = watcher._discover_two_mosaic_files()
+                    force_resend=False)
+                files = [f for f in watcher._discover_two_mosaic_files()
+                         if f.modality in (None, "spectral")]
                 self.assertEqual(len(files), 1)
                 self.assertEqual((files[0].source_mosaic_id, files[0].image_index), (mosaic, 41))
                 candidates = watcher.discover_candidates()
@@ -142,13 +155,15 @@ class InputNamingTests(unittest.TestCase):
         return OCTWatcherService(project_name="test", folder_path=Path(folder),
             project_base_path=folder, mosaic_ranges=[(1, 100)], slice_offset=0,
             batch_size=1, scan_config=SimpleNamespace(acquisition=self.acquisition(filename_pattern=pattern), mosaics_per_slice=2),
-            direct=True, force_resend=False, **fixed)
+            force_resend=False, **fixed)
 
     def test_watcher_image_only_names(self):
+        pattern = "spectral_{image}_{modality}.nii"
         with TemporaryDirectory() as folder:
-            (Path(folder) / "spectral_0041.nii").write_bytes(b"\0" * (100 * 1024))
-            self.assertEqual(self._watcher(folder, "spectral_{image}.nii")._discover_two_mosaic_files(), [])
-            watcher = self._watcher(folder, "spectral_{image}.nii", fixed_slice_id=37, fixed_mosaic_slot=1)
+            write_with_maps(folder, "spectral_0041.nii",
+                            map_name=lambda m: f"spectral_0041_{m}.nii")
+            self.assertEqual(self._watcher(folder, pattern)._discover_two_mosaic_files(), [])
+            watcher = self._watcher(folder, pattern, fixed_slice_id=37, fixed_mosaic_slot=1)
             candidates = watcher.discover_candidates()
             self.assertEqual(len(candidates), 1)
             self.assertEqual((candidates[0].source_mosaic_id, candidates[0].logical_batch), (73, 41))

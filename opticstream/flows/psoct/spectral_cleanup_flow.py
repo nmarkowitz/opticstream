@@ -8,8 +8,8 @@ sweep-spectral-cleanup (served every SWEEP_INTERVAL_SECONDS by `ops oct serve al
    progress.json, which is how the files are found.
 2. With archive_path set, every tile of the slice has an archive copy and hash.
 3. Every milestone of the slice, its mosaics and its batches that this block's
-   settings produce (MILESTONE_RULES) is done: processing, stitching, registration,
-   archiving and DANDI uploads. Nothing in the slice's state is running or failed.
+   settings produce (MILESTONE_RULES) is done: archiving, DANDI uploads and the
+   en-face stitch. Nothing in the slice's state is running or failed.
 4. No Prefect flow run that refers to the slice is unfinished or ended within
    QUIET_SECONDS. The quiet window gives events emitted at the end of a run time to
    create the runs they trigger.
@@ -53,59 +53,37 @@ ACTIVE_STATES = ("SCHEDULED", "PENDING", "RUNNING", "PAUSED", "CANCELLING")
 TERMINAL_STATES = ("COMPLETED", "FAILED", "CANCELLED", "CRASHED")
 
 
-def _matlab(config):
-    return config.matlab_processing_enabled
-
-
-def _archive(config):
-    return bool(config.archive_path)
-
-
-def _complex_archive(config):
-    """process_tile_batch archives (and BATCH_COMPLEX_ARCHIVED uploads) complex tiles."""
-    from opticstream.flows.psoct.tile_batch_process_flow import _determine_processing_mode
-
-    mode = _determine_processing_mode(tile_saving_type=config.acquisition.tile_saving_type)
-    return (_matlab(config) and _archive(config) and config.processing.save_complex_outputs
-            and mode == "spectral")
-
-
-def _volumes(config):
-    return _matlab(config) and config.processing.save_volume_outputs and config.stitch_3d_volumes
+def _always(config):
+    return True
 
 
 def _never(config):
     return False
 
 
+def _archive(config):
+    return bool(config.archive_path)
+
+
 # When each boolean state milestone is produced. Every bool field of the batch,
 # mosaic and slice state views needs an entry; one without blocks deletion.
 MILESTONE_RULES = {
     "batch": {
-        "enface_processed": _matlab,
         "archived": _archive,
-        # BATCH_ARCHIVED triggers the raw-tile DANDI upload.
-        "uploaded": _archive,
-        "complex_uploaded": _complex_archive,
-        # No flow sets these.
-        "complexed": _never,
-        "volume_processed": _never,
+        # BATCH_ARCHIVED triggers the raw-tile DANDI upload. An upload switched off with
+        # dandi-uploads-enabled never sets it, so the files wait until uploads finish.
+        "dandi_uploaded": _archive,
     },
     "mosaic": {
-        "enface_stitched": _matlab,
-        "enface_uploaded": _matlab,
-        "volume_stitched": _volumes,
-        "volume_uploaded": _volumes,
+        # preview-enface-mosaic (MOSAIC_READY -> MOSAIC_ENFACE_STITCHED).
+        "enface_stitched": _always,
     },
-    "slice": {
-        "registered": _matlab,
-        # No flow sets it.
-        "uploaded": _never,
-    },
+    "slice": {},
 }
-# Levels whose processing_state must reach completed: MATLAB batch processing,
-# mosaic stitching (stitch-volume marks it, also when skipping) and registration.
-COMPLETION_RULES = {"batch": _matlab, "mosaic": _matlab, "slice": _matlab}
+# Levels whose processing_state must reach completed: batches (the watcher marks a
+# batch completed when it emits BATCH_READY) and mosaics (the en-face stitch marks
+# it). Slices have no stage of their own yet.
+COMPLETION_RULES = {"batch": _always, "mosaic": _always, "slice": _never}
 STATE_VIEWS = {"batch": OCTBatchStateView, "mosaic": OCTMosaicStateView,
                "slice": OCTSliceStateView}
 

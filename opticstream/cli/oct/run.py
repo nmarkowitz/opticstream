@@ -94,15 +94,12 @@ def run(
     slice_offset: int = 0,
     stability_seconds: int = 15,
     poll_interval: int = 5,
-    direct: bool = True,
     refresh: str | None = None,
     force_resend: bool = False,
     slice: int | None = None,
     acquisition: str | None = None,
     mosaic: int | None = None,
     start_image: int | None = None,
-    previews: bool = True,
-    batch_previews: bool = False,
     verbose: bool = False,
 ) -> None:
     """
@@ -129,15 +126,12 @@ def run(
             slice_offset=slice_offset,
             stability_seconds=stability_seconds,
             poll_interval=poll_interval,
-            direct=direct,
             refresh=refresh,
             force_resend=force_resend,
             slice=slice,
             acquisition=acquisition,
             mosaic=mosaic,
             start_image=start_image,
-            previews=previews,
-            batch_previews=batch_previews,
             verbose=verbose,
         )
     finally:

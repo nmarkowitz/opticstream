@@ -19,19 +19,16 @@ from opticstream.state.oct_project_state import (
 oct_state_cli = oct_cli.command(App(name="state"))
 
 
-def _mosaic_status(mosaic, *, expected_batches: int, needs_volume: bool) -> str:
-    """'done' once stitched, else batches finished out of expected, or '-'."""
+def _mosaic_status(mosaic, *, expected_batches: int) -> str:
+    """'done' once the en-faces are stitched, else batches ready out of expected, or '-'."""
     if mosaic is None or not mosaic.batches:
         return "-"
-    if mosaic.enface_stitched and (mosaic.volume_stitched or not needs_volume):
+    if mosaic.enface_stitched:
         return "done"
-    finished = sum(
-        1 for batch_id in range(1, expected_batches + 1)
-        if batch_id in mosaic.batches and mosaic.batches[batch_id].finished
-    )
-    if finished >= expected_batches:
+    ready = sum(1 for batch_id in range(1, expected_batches + 1) if batch_id in mosaic.batches)
+    if ready >= expected_batches:
         return "stitching"
-    return f"{finished}/{expected_batches} batches"
+    return f"{ready}/{expected_batches} batches"
 
 
 def _batch_flag_status(mosaic, flag: str, *, expected_batches: int) -> str:
@@ -46,11 +43,11 @@ def _batch_flag_status(mosaic, flag: str, *, expected_batches: int) -> str:
 
 
 # Per-mosaic column suffixes, in display order.
-PROGRESS_COLUMNS = ("archive", "upload", "process")
+PROGRESS_COLUMNS = ("archive", "upload", "stitch")
 
 
 def format_progress(project_view, scan_config) -> str:
-    """One row per slice; archive, upload and process columns per mosaic label."""
+    """One row per slice; archive, upload and stitch columns per mosaic label."""
     from opticstream.flows.psoct.utils import mosaic_context_from_ids
 
     mps = scan_config.mosaics_per_slice
@@ -60,7 +57,6 @@ def format_progress(project_view, scan_config) -> str:
         for slot in range(1, mps + 1)
         for column in PROGRESS_COLUMNS
     ]
-    needs_volume = scan_config.processing.save_volume_outputs
     rows = []
     for slice_id in sorted(project_view.slices):
         slice_view = project_view.slices[slice_id]
@@ -74,8 +70,8 @@ def format_progress(project_view, scan_config) -> str:
             expected = context.grid_size_x(scan_config)
             row += [
                 _batch_flag_status(mosaic, "archived", expected_batches=expected),
-                _batch_flag_status(mosaic, "uploaded", expected_batches=expected),
-                _mosaic_status(mosaic, expected_batches=expected, needs_volume=needs_volume),
+                _batch_flag_status(mosaic, "dandi_uploaded", expected_batches=expected),
+                _mosaic_status(mosaic, expected_batches=expected),
             ]
         rows.append(row)
     if not rows:
@@ -90,14 +86,14 @@ def format_progress(project_view, scan_config) -> str:
 @oct_cli.command
 def progress(project_name: str) -> None:
     """
-    Show archive, upload and processing progress per slice and mosaic.
+    Show archive, DANDI upload and en-face stitch progress per slice and mosaic.
 
     Each mosaic label (e.g. normal0deg) gets three columns:
     - <label>_archive: batches archived, "done" when all are.
-    - <label>_upload: batches uploaded, "done" when all are.
-    - <label>_process: "done" once the enface (and volume, when
-      processing.save_volume_outputs is on) is stitched, "stitching" when all
-      batches are processed, otherwise batches processed out of the mosaic's batches.
+    - <label>_upload: batches uploaded to DANDI, "done" when all are.
+    - <label>_stitch: "done" once the en-face maps are stitched (MOSAIC_ENFACE_STITCHED),
+      "stitching" when every batch is ready (MOSAIC_READY), otherwise batches ready
+      out of the mosaic's batches.
     "-" means nothing has arrived for that mosaic yet.
 
     Example: opticstream oct progress myproject
@@ -246,8 +242,8 @@ def mark(
 
     Examples:
     - opticstream oct state mark myproject mosaic completed --slice 1
-    - opticstream oct state mark myproject mosaic enface_uploaded true --slice 1
-    - opticstream oct state mark myproject slice registered false --slice 1
+    - opticstream oct state mark myproject mosaic enface_stitched true --slice 1
+    - opticstream oct state mark myproject batch dandi_uploaded false --slice 1 --mosaic 1
     """
     if slice is None:
         raise ValueError("`--slice` is required.")

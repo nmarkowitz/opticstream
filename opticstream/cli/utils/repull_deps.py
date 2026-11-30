@@ -23,21 +23,21 @@ def repull_deps(
     """
     Repull one or more external Git-based dependencies using uv.
 
-    By default this repulls all three core dependencies (linc-convert,
-    nifti-zarr, psoct-toolbox) from their configured Git URLs, ignoring
+    By default this repulls both core dependencies (linc-convert,
+    nifti-zarr) from their configured Git URLs, ignoring
     local editable paths configured via [tool.uv.sources]. You can
     target a subset with -d/--dependency and preview commands with
     --dry-run.
 
     Examples
     --------
-    Repull all three dependencies:
+    Repull both dependencies:
 
         opticstream utils repull-deps
 
-    Repull only linc-convert and psoct-toolbox:
+    Repull only linc-convert:
 
-        opticstream utils repull-deps -d linc-convert -d psoct-toolbox
+        opticstream utils repull-deps -d linc-convert
 
     Show the uv commands without executing them:
 

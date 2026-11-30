@@ -5,9 +5,9 @@ from __future__ import annotations
 import asyncio
 from contextlib import AbstractContextManager
 from datetime import datetime
-from typing import ClassVar, Iterator
+from typing import Any, ClassVar, Iterator
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from opticstream.utils.naming_convention import normalize_project_name
 from opticstream.state.project_state_postgres import PostgresProjectStateRepository
@@ -125,18 +125,25 @@ class OCTBatchStateView(OCTStateView):
     """
     Readonly view of a single OCT batch.
 
-    Tracks processing lifecycle flags and timestamps.
+    A batch exists once the watcher has emitted BATCH_READY for it (every tile has
+    its raw spectral file and en-face maps). ``archived`` and ``dandi_uploaded``
+    track the raw-tile archive and its DANDI upload.
     """
 
     slice_id: int = Field(..., ge=0)
     mosaic_id: int = Field(..., ge=0)
     batch_id: int = Field(..., ge=0)
-    complexed: bool = False
-    volume_processed: bool = False
-    enface_processed: bool = False
-    uploaded: bool = False
     archived: bool = False
-    complex_uploaded: bool = False
+    dandi_uploaded: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def _legacy_uploaded(cls, value: Any) -> Any:
+        """Rows saved before dandi_uploaded: the old ``uploaded`` flag was the DANDI upload."""
+        if isinstance(value, dict) and "uploaded" in value and "dandi_uploaded" not in value:
+            value = dict(value)
+            value["dandi_uploaded"] = bool(value.pop("uploaded"))
+        return value
 
 
 class OCTBatchState(
@@ -145,83 +152,44 @@ class OCTBatchState(
     model_config = ConfigDict(frozen=False)
     VIEW_MODEL: ClassVar[type[OCTBatchStateView]] = OCTBatchStateView
 
-    def reset_archived(self) -> None:
-        self.archived = False
-        self.uploaded = False
-        self.touch()
-
-    def set_uploaded(self, value: bool = True) -> None:
-        self.uploaded = value
-        self.touch()
-
     def set_archived(self, value: bool = True) -> None:
         self.archived = value
         self.touch()
 
-    def set_complexed(self, value: bool = True) -> None:
-        self.complexed = value
+    def reset_archived(self) -> None:
+        self.archived = False
+        self.dandi_uploaded = False
         self.touch()
 
-    def set_volume_processed(self, value: bool = True) -> None:
-        self.volume_processed = value
+    def set_dandi_uploaded(self, value: bool = True) -> None:
+        self.dandi_uploaded = value
         self.touch()
 
-    def set_enface_processed(self, value: bool = True) -> None:
-        self.enface_processed = value
-        self.touch()
-
-    def reset_complexed(self) -> None:
-        self.complexed = False
-        self.volume_processed = False
-        self.enface_processed = False
-        self.touch()
-
-    def reset_volume_processed(self) -> None:
-        self.volume_processed = False
-        self.touch()
-
-    def reset_enface_processed(self) -> None:
-        self.enface_processed = False
-        self.touch()
-        
-    def reset_uploaded(self) -> None:
-        self.uploaded = False
-        self.touch()
-
-    def set_complex_uploaded(self, value: bool = True) -> None:
-        self.complex_uploaded = value
-        self.touch()
-
-    def reset_complex_uploaded(self) -> None:
-        self.complex_uploaded = False
+    def reset_dandi_uploaded(self) -> None:
+        self.dandi_uploaded = False
         self.touch()
 
 
 class OCTMosaicStateView(OCTStateView):
-    """Readonly view for one OCT mosaic; batches are keyed by batch_id."""
+    """Readonly view for one OCT mosaic; batches are keyed by batch_id.
+
+    ``enface_stitched``: the acquisition's en-face maps were stitched and posted
+    to Slack for QC (MOSAIC_ENFACE_STITCHED).
+    """
 
     slice_id: int = Field(..., ge=0)
     mosaic_id: int = Field(..., ge=0)
     enface_stitched: bool = False
-    volume_stitched: bool = False
-    enface_uploaded: bool = False
-    volume_uploaded: bool = False
     batches: dict[int, OCTBatchStateView] = Field(default_factory=dict)
 
     def iter_batches(self) -> Iterator[OCTBatchStateView]:
         return iter(self.batches.values())
 
-    def all_batches_done(self, total_batches: int) -> bool:
-        """
-        Return True if this mosaic has at least one batch and all batches have finished processing.
-        """
-        if not self.batches:
+    def all_batches_ready(self, total_batches: int) -> bool:
+        """True when batches 1..total_batches have all been recorded (BATCH_READY emitted)."""
+        if total_batches < 1:
             return False
-
-        return all(
-            i in self.batches and self.batches[i].finished
-            for i in range(1, total_batches + 1)
-        )
+        return all(i in self.batches for i in range(1, total_batches + 1))
 
 
 class OCTMosaicState(
@@ -249,34 +217,8 @@ class OCTMosaicState(
         self.enface_stitched = value
         self.touch()
 
-    def set_volume_stitched(self, value: bool = True) -> None:
-        self.volume_stitched = value
-        self.touch()
-
-    def set_enface_uploaded(self, value: bool = True) -> None:
-        self.enface_uploaded = value
-        self.touch()
-
-    def set_volume_uploaded(self, value: bool = True) -> None:
-        self.volume_uploaded = value
-        self.touch()
-
     def reset_enface_stitched(self) -> None:
         self.enface_stitched = False
-        self.enface_uploaded = False
-        self.touch()
-
-    def reset_volume_stitched(self) -> None:
-        self.volume_stitched = False
-        self.volume_uploaded = False
-        self.touch()
-
-    def reset_enface_uploaded(self) -> None:
-        self.enface_uploaded = False
-        self.touch()
-
-    def reset_volume_uploaded(self) -> None:
-        self.volume_uploaded = False
         self.touch()
 
 
@@ -285,8 +227,6 @@ class OCTSliceStateView(OCTStateView):
 
     slice_id: int = Field(..., ge=0)
     mosaics: dict[int, OCTMosaicStateView] = Field(default_factory=dict)
-    registered: bool = False
-    uploaded: bool = False
 
     def iter_mosaics(self) -> Iterator[OCTMosaicStateView]:
         return iter(self.mosaics.values())
@@ -331,23 +271,6 @@ class OCTSliceState(
                 mosaic_id=mosaic_id,
             )
         return self.mosaics[mosaic_id]
-
-    def set_registered(self, value: bool = True) -> None:
-        self.registered = value
-        self.touch()
-
-    def set_uploaded(self, value: bool = True) -> None:
-        self.uploaded = value
-        self.touch()
-
-    def reset_registered(self) -> None:
-        self.registered = False
-        self.uploaded = False
-        self.touch()
-
-    def reset_uploaded(self) -> None:
-        self.uploaded = False
-        self.touch()
 
 
 class OCTSequenceAnchor(BaseModel):
@@ -488,8 +411,8 @@ class OCTProjectState(
         Delete mosaic ``mosaic_id`` and every later mosaic and slice.
 
         Mosaic ids are global, so "later" means a higher mosaic id. When earlier
-        mosaics of ``slice_id`` remain, that slice's registration/upload flags and
-        status are reset since it must be registered again. Returns the deleted
+        mosaics of ``slice_id`` remain, that slice's status is reset to pending,
+        since it is no longer complete. Returns the deleted
         ``(slice_id, mosaic_id)`` pairs.
         """
         removed: list[tuple[int, int]] = []
@@ -504,7 +427,6 @@ class OCTProjectState(
             if sid > slice_id or not slice_state.mosaics:
                 del self.slices[sid]
             elif doomed:
-                slice_state.reset_registered()
                 slice_state.mark_pending()
         self.touch()
         return removed

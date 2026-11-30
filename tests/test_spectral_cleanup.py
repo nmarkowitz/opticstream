@@ -22,15 +22,13 @@ def config(root, pattern="{modality}_{image}.nii", delete=True):
     # Slice = normal mosaic of 2x2 tiles (images 1-4), then tilted 3x2 (images 5-10).
     return SimpleNamespace(project_name="test", project_base_path=Path(root) / "out",
         mosaics_per_slice=2, delete_spectral_after_previews=delete, archive_path=None,
-        matlab_processing_enabled=False, stitch_3d_volumes=False,
-        processing=SimpleNamespace(save_complex_outputs=False, save_volume_outputs=True),
         acquisition=PSOCTAcquisitionParams(grid_size_y=2, grid_size_x_normal=2,
             grid_size_x_tilted=3, tile_overlap_x_normal=0, tile_overlap_y_normal=0,
             tile_overlap_x_tilted=0, tile_overlap_y_tilted=0, filename_pattern=pattern,
             filename_modality_map={m: m for m in ("spectral", "aip", "mip", "ori", "ret")}))
 
 
-def fake_stitch(cfg, files, modality, output, batch_id, per_strip=None, overlap=None):
+def fake_stitch(cfg, files, modality, output, per_strip=None, overlap=None):
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_bytes(b"jpeg")
 
@@ -43,6 +41,16 @@ def mosaic(mosaic_id, batches, **fields):
     return OCTMosaicStateView(slice_id=1, mosaic_id=mosaic_id, batches=batches, **fields)
 
 
+def done_slice(batch_fields=None, mosaic_fields=None, batches=((1, 2), (2, 3)), **slice_fields):
+    """Slice 1 with every batch recorded (completed) and both mosaics en-face stitched."""
+    batch_fields = {"processing_state": COMPLETED, **(batch_fields or {})}
+    mosaic_fields = {"enface_stitched": True, "processing_state": COMPLETED,
+                     **(mosaic_fields or {})}
+    return OCTSliceStateView(slice_id=1, mosaics={
+        m: mosaic(m, {b: batch(**batch_fields) for b in range(1, n + 1)}, **mosaic_fields)
+        for m, n in batches}, **slice_fields)
+
+
 class CleanupTestCase(unittest.TestCase):
     def setUp(self):
         self.temp = TemporaryDirectory()
@@ -52,7 +60,7 @@ class CleanupTestCase(unittest.TestCase):
         for image in range(1, 13):
             for modality in ("spectral", *preview.REQUIRED_MODALITIES):
                 (self.root / f"{modality}_{image:04d}.nii").write_bytes(b"x")
-        self.slice_view = None
+        self.slice_view = done_slice()
         self.activity = []
         for patcher in (patch.object(preview, "stitch_preview_modality", side_effect=fake_stitch),
                         patch.object(preview, "slack_notifications_enabled", return_value=False),
@@ -75,9 +83,8 @@ class CleanupTestCase(unittest.TestCase):
 
     def preview_mosaic(self, mosaic_id, offset):
         ident = OCTMosaicId(project_name="test", slice_id=1, mosaic_id=mosaic_id)
-        preview.preview_enface_acquisition.fn(self.cfg, ident, self.root,
-                                              "normal" if mosaic_id == 1 else "tilted",
-                                              image_offset=offset)
+        preview.run_preview(self.cfg, ident, self.root, "normal" if mosaic_id == 1 else "tilted",
+                            image_offset=offset)
 
     def preview_slice(self):
         self.preview_mosaic(1, 0)
@@ -110,15 +117,6 @@ class SpectralCleanupTests(CleanupTestCase):
         self.delete_flow.assert_not_called()
         self.assertEqual(self.spectral(), list(range(1, 13)))
 
-    def test_batch_previews_do_not_count(self):
-        ident = OCTMosaicId(project_name="test", slice_id=1, mosaic_id=1)
-        for batch_id in (1, 2):
-            preview.preview_enface_batch.fn(self.cfg, ident, self.root, "normal", batch_id)
-        self.preview_mosaic(2, 4)
-        self.assertIsNone(cleanup.finished_mosaics(self.cfg, 1))
-        self.sweep()
-        self.assertEqual(self.spectral(), list(range(1, 13)))
-
     def test_changed_tiles_reset_finished_mosaic(self):
         self.preview_mosaic(1, 0)
         # Changed input files invalidate the checkpoint; the mosaic is unfinished again.
@@ -129,9 +127,15 @@ class SpectralCleanupTests(CleanupTestCase):
         self.sweep()
         self.assertEqual(self.spectral(), list(range(1, 13)))
 
+    def test_unstitched_mosaic_keeps_spectral(self):
+        self.preview_slice()
+        self.slice_view = done_slice(mosaic_fields=dict(enface_stitched=False))
+        self.assertEqual(self.sweep(), {})
+        self.assertEqual(self.spectral(), list(range(1, 13)))
+
     def test_active_flow_run_for_slice_keeps_spectral(self):
         self.preview_slice()
-        self.activity = ["flow run upload-mosaic-enface (RUNNING)"]
+        self.activity = ["flow run preview-enface-mosaic (RUNNING)"]
         self.assertEqual(self.sweep(), {})
         self.assertEqual(self.spectral(), list(range(1, 13)))
         self.activity = []
@@ -139,7 +143,7 @@ class SpectralCleanupTests(CleanupTestCase):
 
     def test_delete_flow_rechecks_everything(self):
         self.preview_slice()
-        self.activity = ["flow run stitch-volume (SCHEDULED)"]
+        self.activity = ["flow run upload-to-dandi-batch (SCHEDULED)"]
         self.assertEqual(cleanup.delete_slice_spectral(config=self.cfg, slice_id=1), [])
         self.assertEqual(self.spectral(), list(range(1, 13)))
 
@@ -166,12 +170,10 @@ class ArchiveGateTests(CleanupTestCase):
         super().setUp()
         self.cfg.archive_path = self.root / "archive"
         self.cfg.archive_tile_name_format = "slice{slice_id}_{acq}_{tile_id}.nii"
-        self.set_batches(archived=True, uploaded=True)
+        self.set_batches(archived=True, dandi_uploaded=True)
 
     def set_batches(self, **fields):
-        self.slice_view = OCTSliceStateView(slice_id=1, mosaics={
-            m: mosaic(m, {b: batch(**fields) for b in range(1, n + 1)})
-            for m, n in ((1, 2), (2, 3))})
+        self.slice_view = done_slice(batch_fields=fields)
 
     def archive(self, mosaic_id, tiles):
         for tile in tiles:
@@ -198,19 +200,22 @@ class ArchiveGateTests(CleanupTestCase):
     def test_waits_for_dandi_upload(self):
         self.preview_slice()
         self.archive_all()
-        self.set_batches(archived=True, uploaded=False)
+        self.set_batches(archived=True, dandi_uploaded=False)
         self.sweep()
         self.assertEqual(self.spectral(), list(range(1, 13)))
-        self.set_batches(archived=True, uploaded=True)
+        self.set_batches(archived=True, dandi_uploaded=True)
         self.sweep()
         self.assertEqual(self.spectral(), [11, 12])
+
+
 
     def test_archive_without_hash_or_rearchiving_keeps_spectral(self):
         self.archive_all()
         self.preview_slice()
         # A tile without its hash and a batch being re-archived both keep the files.
         cleanup.archived_tile(self.cfg, 1, 2, 6).with_suffix(".sha256").unlink()
-        self.slice_view.mosaics[1].batches[2] = batch(archived=False, uploaded=False)
+        self.slice_view.mosaics[1].batches[2] = batch(
+            archived=False, dandi_uploaded=False, processing_state=COMPLETED)
         _, reasons = cleanup.cleanup_blockers(self.cfg, 1)
         self.assertEqual(len(reasons), 2)
         self.sweep()
@@ -224,6 +229,9 @@ class MilestoneRuleTests(unittest.TestCase):
             setattr(cfg, key, value)
         return cfg
 
+    def pending(self, cfg, view):
+        return cleanup.pending_milestones(cfg, 1, view)
+
     def test_every_state_milestone_has_a_rule(self):
         for level in cleanup.STATE_VIEWS:
             self.assertEqual(set(cleanup.milestone_fields(level)),
@@ -231,56 +239,39 @@ class MilestoneRuleTests(unittest.TestCase):
 
     def test_milestone_without_rule_blocks(self):
         rules = {level: dict(rules) for level, rules in cleanup.MILESTONE_RULES.items()}
-        del rules["mosaic"]["volume_uploaded"]
+        del rules["mosaic"]["enface_stitched"]
         with patch.object(cleanup, "MILESTONE_RULES", rules):
-            reasons = cleanup.pending_milestones(self.cfg(), 1, None)
-        self.assertEqual(reasons, ["no cleanup rule for mosaic.volume_uploaded; "
+            reasons = self.pending(self.cfg(), done_slice())
+        self.assertEqual(reasons, ["no cleanup rule for mosaic.enface_stitched; "
                                    "add it to MILESTONE_RULES"])
 
-    def test_nothing_enabled_needs_no_state(self):
-        self.assertEqual(cleanup.pending_milestones(self.cfg(), 1, None), [])
+    def test_missing_state_blocks(self):
+        self.assertEqual(self.pending(self.cfg(), None),
+                         ["mosaic 1 has no state", "mosaic 1 has no batch state",
+                          "mosaic 2 has no state", "mosaic 2 has no batch state"])
 
-    def done_slice(self, batch_fields=None, mosaic_fields=None, **slice_fields):
-        batch_fields = {"enface_processed": True, "processing_state": COMPLETED,
-                        **(batch_fields or {})}
-        mosaic_fields = {"enface_stitched": True, "enface_uploaded": True,
-                         "processing_state": COMPLETED, **(mosaic_fields or {})}
-        slice_fields = {"registered": True, "processing_state": COMPLETED, **slice_fields}
-        return OCTSliceStateView(slice_id=1, mosaics={
-            m: mosaic(m, {b: batch(**batch_fields) for b in (1, 2)}, **mosaic_fields)
-            for m in (1, 2)}, **slice_fields)
+    def test_enface_stitch_and_completion(self):
+        cfg = self.cfg()
+        self.assertEqual(self.pending(cfg, done_slice()), [])
+        unstitched = done_slice(mosaic_fields=dict(enface_stitched=False))
+        self.assertIn("mosaic 2 not enface_stitched", self.pending(cfg, unstitched))
+        pending = done_slice(mosaic_fields=dict(processing_state=ProcessingState.PENDING))
+        self.assertIn("mosaic 1 is pending", self.pending(cfg, pending))
+        failed = done_slice(batch_fields=dict(processing_state=ProcessingState.FAILED))
+        self.assertIn("mosaic 1 batch 2 is failed", self.pending(cfg, failed))
 
-    def test_matlab_processing_stitching_registration_and_uploads(self):
-        cfg = self.cfg(matlab_processing_enabled=True)
-        self.assertEqual(cleanup.pending_milestones(cfg, 1, self.done_slice()), [])
-        self.assertEqual(cleanup.pending_milestones(cfg, 1, None),
-                         ["slice 1 has no state", "mosaic 1 has no state",
-                          "mosaic 1 has no batch state", "mosaic 2 has no state",
-                          "mosaic 2 has no batch state"])
-        unregistered = self.done_slice(registered=False, processing_state=ProcessingState.PENDING)
-        self.assertEqual(cleanup.pending_milestones(cfg, 1, unregistered),
-                         ["slice 1 not registered", "slice 1 is pending"])
-        not_uploaded = self.done_slice(mosaic_fields=dict(enface_uploaded=False))
-        self.assertIn("mosaic 2 not enface_uploaded",
-                      cleanup.pending_milestones(cfg, 1, not_uploaded))
-        failed = self.done_slice(batch_fields=dict(processing_state=ProcessingState.FAILED))
-        self.assertIn("mosaic 1 batch 2 is failed", cleanup.pending_milestones(cfg, 1, failed))
+    def test_archive_and_dandi_upload_when_enabled(self):
+        cfg = self.cfg(archive_path=Path("archive"))
+        reasons = self.pending(cfg, done_slice(batch_fields=dict(archived=True)))
+        self.assertIn("mosaic 1 batch 1 not dandi_uploaded", reasons)
+        self.assertEqual(self.pending(cfg, done_slice(
+            batch_fields=dict(archived=True, dandi_uploaded=True))), [])
+        self.assertIn("mosaic 1 batch 1 not archived, dandi_uploaded",
+                      self.pending(cfg, done_slice()))
 
-    def test_volumes_and_complex_uploads_when_enabled(self):
-        cfg = self.cfg(matlab_processing_enabled=True, stitch_3d_volumes=True,
-                       archive_path=Path("archive"),
-                       processing=SimpleNamespace(save_complex_outputs=True,
-                                                  save_volume_outputs=True))
-        reasons = cleanup.pending_milestones(cfg, 1, self.done_slice(
-            batch_fields=dict(archived=True, uploaded=True)))
-        self.assertIn("mosaic 1 not volume_stitched, volume_uploaded", reasons)
-        self.assertIn("mosaic 1 batch 1 not complex_uploaded", reasons)
-
-    def test_running_state_blocks_even_without_rules(self):
-        view = OCTSliceStateView(slice_id=1, mosaics={1: mosaic(1, {
-            1: batch(processing_state=ProcessingState.RUNNING)})})
-        self.assertEqual(cleanup.pending_milestones(self.cfg(), 1, view),
-                         ["mosaic 1 batch 1 is running"])
+    def test_running_state_blocks(self):
+        view = done_slice(batch_fields=dict(processing_state=ProcessingState.RUNNING))
+        self.assertIn("mosaic 1 batch 1 is running", self.pending(self.cfg(), view))
 
 
 class SliceReferenceTests(unittest.TestCase):

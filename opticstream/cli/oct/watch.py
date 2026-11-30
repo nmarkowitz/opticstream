@@ -14,10 +14,12 @@ from opticstream.config.psoct_scan_config import (
     TileSavingType,
     get_psoct_scan_config,
 )
-from opticstream.events import BATCH_READY
-from opticstream.events.psoct_event_emitters import emit_batch_psoct_event
-from opticstream.flows.psoct.tile_batch_archive_flow import archive_tile_batch_flow
-from opticstream.flows.psoct.tile_batch_process_flow import process_tile_batch
+from opticstream.events import BATCH_READY, MOSAIC_READY
+from opticstream.events.psoct_event_emitters import (
+    emit_batch_psoct_event,
+    emit_mosaic_psoct_event,
+)
+from opticstream.flows.psoct.acquisition_preview_flow import naming_error, preview_modalities
 from opticstream.flows.psoct.utils import oct_batch_ident
 from opticstream.flows.psoct.utils import (
     logical_mosaic_from_source_mosaic,
@@ -185,6 +187,8 @@ class ParsedTileFile:
     path: Path
     source_mosaic_id: int
     image_index: int
+    # filename_modality_map value; None for legacy (filename_pattern null) names.
+    modality: str | None = None
 
 
 @dataclass(frozen=True)
@@ -215,11 +219,9 @@ class OCTWatcherService:
         slice_offset: int,
         batch_size: int,
         scan_config: PSOCTScanConfigModel,
-        direct: bool,
         force_resend: bool,
         refresh_hook: RefreshHook | None = None,
         min_complex_file_size_bytes: int = 1,
-        prefer_spectral_for_complex_with_spectral: bool = True,
         fixed_slice_id: int | None = None,
         fixed_mosaic_slot: int | None = None,
         sequence: AcquisitionSequence | None = None,
@@ -240,40 +242,28 @@ class OCTWatcherService:
         self.slice_offset = slice_offset
         self.batch_size = batch_size
         self.scan_config = scan_config
-        self.direct = direct
         self.force_resend = force_resend
         self.refresh_hook = refresh_hook
         self.min_complex_file_size_bytes = min_complex_file_size_bytes
-        self.prefer_spectral_for_complex_with_spectral = (
-            prefer_spectral_for_complex_with_spectral
-        )
 
-    def _selected_tile_saving_type(self) -> TileSavingType:
-        saving_type = self.scan_config.acquisition.tile_saving_type
-        if saving_type is TileSavingType.COMPLEX_WITH_SPECTRAL:
-            return (
-                TileSavingType.SPECTRAL
-                if self.prefer_spectral_for_complex_with_spectral
-                else TileSavingType.COMPLEX
-            )
-        return saving_type
+    def _raw_input_modality(self) -> str:
+        """filename_modality_map value of each tile's raw (archived) file."""
+        if self.scan_config.acquisition.tile_saving_type is TileSavingType.COMPLEX:
+            return "complex"
+        return "spectral"
 
     def _batch_input_modalities(self) -> set[str] | None:
-        """filename_modality_map values that form processing batches (None: all).
+        """filename_modality_map values every tile of a batch needs (None: legacy names).
 
-        With {modality} in filename_pattern one folder may also hold acquisition
-        enface maps (aip/mip/ori/ret, used for previews); only the processing
-        input type goes into batches, unless processed maps are that input.
+        A tile is ready once it has its raw file (spectral, or complex for
+        tile_saving_type complex) and the acquisition's en-face maps the stitch
+        reads (aip, mip, ori, ret, and surf when mapped). Other labels (e.g. the
+        processed intensity volume) are not part of batches. Legacy names
+        (filename_pattern null) carry no modality, so any parsed file counts.
         """
-        saving_type = self.scan_config.acquisition.tile_saving_type
-        if saving_type in (TileSavingType.SPECTRAL, TileSavingType.SPECTRAL_12bit):
-            return {"spectral"}
-        if saving_type is TileSavingType.COMPLEX:
-            return {"complex", "processed"}
-        if saving_type is TileSavingType.COMPLEX_WITH_SPECTRAL:
-            # Processing reads the complex tiles; archiving reads the spectral ones.
-            return {"spectral", "complex", "processed"}
-        return None
+        if not getattr(self.scan_config.acquisition, "filename_pattern", None):
+            return None
+        return {self._raw_input_modality(), *preview_modalities(self.scan_config)}
 
     def discover_candidates(self) -> list[OCTBatchCandidate]:
         if not _is_readable_dir(self.folder_path):
@@ -294,16 +284,21 @@ class OCTWatcherService:
 
     def _discover_two_mosaic_candidates(self) -> list[OCTBatchCandidate]:
         parsed_files = self._discover_two_mosaic_files()
+        required = self._batch_input_modalities()
 
         files_by_mosaic_and_image: dict[tuple[int, int], list[Path]] = defaultdict(list)
+        modalities_by_mosaic_and_image: dict[tuple[int, int], set[str]] = defaultdict(set)
         for parsed in parsed_files:
-            files_by_mosaic_and_image[
-                (parsed.source_mosaic_id, parsed.image_index)
-            ].append(parsed.path)
+            key = (parsed.source_mosaic_id, parsed.image_index)
+            files_by_mosaic_and_image[key].append(parsed.path)
+            if parsed.modality is not None:
+                modalities_by_mosaic_and_image[key].add(parsed.modality)
 
+        # A tile counts once it has every required file (raw + en-face maps).
         tiles_by_source_mosaic: dict[int, set[int]] = defaultdict(set)
-        for source_mosaic_id, image_index in files_by_mosaic_and_image:
-            tiles_by_source_mosaic[source_mosaic_id].add(image_index)
+        for key in files_by_mosaic_and_image:
+            if required is None or required <= modalities_by_mosaic_and_image[key]:
+                tiles_by_source_mosaic[key[0]].add(key[1])
 
         out: list[OCTBatchCandidate] = []
 
@@ -334,8 +329,9 @@ class OCTWatcherService:
                             )
                         continue
                     if len(batch_tile_indices) < batch_size:
-                        logger.warning(
-                            "Incomplete batch source_mosaic=%s logical_batch=%s (%s tiles, need %s)",
+                        logger.info(
+                            "Incomplete batch source_mosaic=%s logical_batch=%s "
+                            "(%s of %s tiles have their raw file and en-face maps)",
                             source_mosaic_id,
                             logical_batch,
                             len(batch_tile_indices),
@@ -450,7 +446,8 @@ class OCTWatcherService:
                             path.name,
                         )
                     continue
-                out.append(ParsedTileFile(path=path, source_mosaic_id=custom.source_mosaic_id, image_index=custom.image_index))
+                out.append(ParsedTileFile(path=path, source_mosaic_id=custom.source_mosaic_id,
+                                          image_index=custom.image_index, modality=custom.modality))
                 continue
             for parser in (
                 self._parse_complex_file,
@@ -682,9 +679,6 @@ class OCTWatcherService:
             logger.info("[SKIP] batch state exists for %s", batch_ident)
             return 0
 
-        if self.direct:
-            return self._process_direct(candidate, batch_ident)
-
         return self._process_event(candidate, batch_ident)
 
     def _report_reused_numbers(
@@ -714,42 +708,6 @@ class OCTWatcherService:
         except Exception:
             logger.debug("Slack notification for reused numbers failed", exc_info=True)
 
-    def _process_direct(self, candidate: OCTBatchCandidate, batch_ident: Any) -> int:
-        logger.info(
-            "Direct-processing OCT source_slice=%s logical_slice=%s source_mosaic=%s "
-            "logical_mosaic=%s logical_batch=%s files=%s",
-            candidate.source_slice_id,
-            candidate.logical_slice_id,
-            candidate.source_mosaic_id,
-            candidate.logical_mosaic_id,
-            candidate.logical_batch,
-            len(candidate.files),
-        )
-
-        # Archive (and its upload event) must not depend on MATLAB processing, and
-        # an archive failure must not block processing.
-        try:
-            archive_tile_batch_flow(
-                batch_id=batch_ident,
-                config=self.scan_config,
-                file_list=list(candidate.files),
-                force_rerun=self.force_resend,
-            )
-        except Exception:
-            logger.exception("Archive failed for %s; continuing with processing", batch_ident)
-
-        process_tile_batch(
-            batch_id=batch_ident,
-            config=self.scan_config,
-            file_list=list(candidate.files),
-            force_rerun=self.force_resend,
-        )
-
-        if self.refresh_hook is not None:
-            self.refresh_hook()
-
-        return 1
-
     def _process_event(self, candidate: OCTBatchCandidate, batch_ident: Any) -> int:
         logger.info(
             "Emitting BATCH_READY source_slice=%s logical_slice=%s source_mosaic=%s "
@@ -770,102 +728,79 @@ class OCTWatcherService:
             extra["force_rerun"] = True
 
         emit_batch_psoct_event(BATCH_READY, batch_ident, extra_payload=extra)
-        with OCT_STATE_SERVICE.open_batch(batch_ident=batch_ident):
-            pass
+        # The batch's own stage (all its files present and stable) is done; archiving
+        # and the DANDI upload are tracked as milestones.
+        with OCT_STATE_SERVICE.open_batch(batch_ident=batch_ident) as batch:
+            batch.mark_completed()
+        self._maybe_emit_mosaic_ready(candidate)
+        if self.refresh_hook is not None:
+            self.refresh_hook()
         return 1
 
+    def _mosaic_acquisition_label(self, candidate: OCTBatchCandidate) -> str:
+        """The mosaic's acquisition label: the files' {acq}, else its acquisition_mosaic_map key."""
+        pattern = getattr(self.scan_config.acquisition, "filename_pattern", None)
+        if pattern and "acq" in compile_pattern(pattern).groupindex:
+            regex = compile_pattern(pattern)
+            for path in candidate.files:
+                match = regex.fullmatch(path.name)
+                if match is not None:
+                    return match.group("acq")
+        slot = mosaic_position_in_slice(
+            candidate.source_mosaic_id, self.scan_config.mosaics_per_slice
+        )
+        for label, label_slot in self.scan_config.acquisition.acquisition_mosaic_map.items():
+            if label_slot == slot:
+                return label
+        return str(slot)
 
-def build_watch_previews(
-    scan_config: PSOCTScanConfigModel,
-    *,
-    project_name: str,
-    folder_path: Path,
-    fixed_slice_id: int | None,
-    fixed_mosaic_slot: int | None,
-    acquisition: str | None,
-    slice_offset: int,
-    stability_seconds: int,
-    poll_interval: int,
-    sequence: AcquisitionSequence | None = None,
-    acquisition_previews: bool = True,
-    batch_previews: bool = False,
-) -> PollingStableWatcher | None:
-    """Enface preview watcher for the folder's slice/mosaic, or None when not applicable."""
-    from opticstream.flows.psoct.acquisition_preview_flow import naming_error
+    def _mosaic_image_offset(self, candidate: OCTBatchCandidate) -> int:
+        """Continuous numbering: tile 1 of the mosaic is image 1 + offset; else 0."""
+        if self.sequence is None:
+            return 0
+        mosaics_per_slice = self.scan_config.mosaics_per_slice
+        first = self.sequence.first_image(
+            slice_from_mosaic(candidate.source_mosaic_id, mosaics_per_slice),
+            mosaic_position_in_slice(candidate.source_mosaic_id, mosaics_per_slice),
+        )
+        return 0 if first is None else first - 1
 
-    if not (acquisition_previews or batch_previews):
-        logger.info("Enface previews off (--no-previews)")
-        return None
-    error = naming_error(scan_config)
-    if error:
+    def _maybe_emit_mosaic_ready(self, candidate: OCTBatchCandidate) -> bool:
+        """Emit MOSAIC_READY once every batch of the candidate's mosaic is recorded.
+
+        Each batch is dispatched once (recorded batches are skipped), so this fires
+        when the mosaic's last batch is. The payload says where the en-face maps
+        are, for the en-face stitch (preview-enface-mosaic).
+        """
+        if candidate.source_mosaic_id is None:
+            return False
+        mosaic_ident = OCTMosaicId(
+            project_name=self.project_name,
+            slice_id=candidate.logical_slice_id,
+            mosaic_id=candidate.logical_mosaic_id,
+        )
+        total_batches = self._batches_in_mosaic(candidate.source_mosaic_id)
+        mosaic = OCT_STATE_SERVICE.peek_mosaic(mosaic_ident=mosaic_ident)
+        if mosaic is None or not mosaic.all_batches_ready(total_batches):
+            return False
+        extra: dict[str, Any] = {
+            "input_dir": str(self.folder_path.resolve()),
+            "acquisition": self._mosaic_acquisition_label(candidate),
+            "image_offset": self._mosaic_image_offset(candidate),
+            "project_base_path": self.project_base_path,
+        }
+        if self.force_resend:
+            extra["force_rerun"] = True
         logger.info(
-            "Enface previews off: %s. Name the maps with {modality} and map their "
-            "labels to aip/mip/ori/ret in acquisition.filename_modality_map",
-            error,
+            "Emitting MOSAIC_READY slice=%s mosaic=%s (%s batches) acquisition=%s image_offset=%s",
+            mosaic_ident.slice_id,
+            mosaic_ident.mosaic_id,
+            total_batches,
+            extra["acquisition"],
+            extra["image_offset"],
         )
-        return None
-    previews = dict(acquisition_previews=acquisition_previews, batch_previews=batch_previews)
-    if sequence is not None:
-        # Imported here: watch_enface imports this module.
-        from opticstream.cli.oct.watch_enface import build_sequence_preview_watcher
-
-        logger.info("Enface previews on; following the continuous numbering")
-        return build_sequence_preview_watcher(
-            scan_config,
-            sequence,
-            folder_path,
-            project_name,
-            slice_offset=slice_offset,
-            stability_seconds=stability_seconds,
-            poll_interval=poll_interval,
-            **previews,
-        )
-    if fixed_slice_id is None or fixed_mosaic_slot is None:
-        logger.info(
-            "Enface previews need the folder's slice and mosaic; pass --slice with "
-            "--mosaic (or --acquisition) to enable them"
-        )
-        return None
-    if acquisition is None:
-        labels = [
-            label
-            for label, slot in scan_config.acquisition.acquisition_mosaic_map.items()
-            if slot == fixed_mosaic_slot
-        ]
-        if not labels:
-            logger.warning(
-                "No acquisition_mosaic_map label for mosaic slot %s; enface previews off",
-                fixed_mosaic_slot,
-            )
-            return None
-        acquisition = labels[0]
-    source_mosaic_id = (fixed_slice_id - 1) * scan_config.mosaics_per_slice + fixed_mosaic_slot
-    logical_slice_id, logical_mosaic_id = logical_mosaic_from_source_mosaic(
-        source_mosaic_id,
-        mosaics_per_slice=scan_config.mosaics_per_slice,
-        slice_offset=slice_offset,
-    )
-    ident = OCTMosaicId(
-        project_name=project_name, slice_id=logical_slice_id, mosaic_id=logical_mosaic_id
-    )
-    # Imported here: watch_enface imports this module.
-    from opticstream.cli.oct.watch_enface import build_preview_watcher
-
-    logger.info(
-        "Enface previews on for slice=%s mosaic=%s acquisition=%s",
-        logical_slice_id,
-        logical_mosaic_id,
-        acquisition,
-    )
-    return build_preview_watcher(
-        scan_config,
-        ident,
-        folder_path,
-        acquisition,
-        stability_seconds=stability_seconds,
-        poll_interval=poll_interval,
-        **previews,
-    )
+        emit_mosaic_psoct_event(MOSAIC_READY, mosaic_ident, extra_payload=extra)
+        return True
 
 
 def _sequence_images(folder: Path, pattern: str) -> set[int]:
@@ -919,14 +854,12 @@ def watch_oct(
     scan_config: PSOCTScanConfigModel,
     stability_seconds: int = 15,
     poll_interval: int = 5,
-    direct: bool = True,
     force_resend: bool = False,
     refresh_hook: RefreshHook | None = None,
     min_complex_file_size_bytes: int = 1,
     fixed_slice_id: int | None = None,
     fixed_mosaic_slot: int | None = None,
     sequence: AcquisitionSequence | None = None,
-    companions: tuple[PollingStableWatcher, ...] = (),
 ) -> None:
     service = OCTWatcherService(
         project_name=project_name,
@@ -936,7 +869,6 @@ def watch_oct(
         slice_offset=slice_offset,
         batch_size=batch_size,
         scan_config=scan_config,
-        direct=direct,
         force_resend=force_resend,
         refresh_hook=refresh_hook,
         min_complex_file_size_bytes=min_complex_file_size_bytes,
@@ -952,9 +884,9 @@ def watch_oct(
         process=service.process,
         poll_interval=poll_interval,
         stability_seconds=stability_seconds,
-        running_message=f"OCT polling watcher running ({'direct' if direct else 'event'} mode)",
+        running_message="OCT polling watcher running",
     )
-    watcher.run(*companions)
+    watcher.run()
 
 
 @oct_cli.command
@@ -966,7 +898,6 @@ def watch(
     slice_offset: int = 0,
     stability_seconds: int = 15,
     poll_interval: int = 5,
-    direct: bool = True,
     refresh: str | None = None,
     force_resend: bool = False,
     min_complex_file_size_bytes: int = 1,
@@ -974,14 +905,20 @@ def watch(
     acquisition: str | None = None,
     mosaic: int | None = None,
     start_image: int | None = None,
-    previews: bool = True,
-    batch_previews: bool = False,
     verbose: bool = False,
 ) -> None:
     """
-    Poll for complete OCT batches and dispatch each stable candidate either by:
-    - running process_tile_batch directly, or
-    - emitting BATCH_READY.
+    Poll for complete OCT batches and emit BATCH_READY for each stable one.
+
+    A batch is complete when every one of its grid_size_y tiles has its raw file
+    (spectral, or complex for tile_saving_type complex) and the acquisition's
+    en-face maps (aip, mip, ori, ret, and surf when mapped), found through
+    acquisition.filename_pattern's {modality} and filename_modality_map. BATCH_READY
+    starts archiving (BATCH_ARCHIVED, then the DANDI upload). When the last batch of
+    a mosaic is dispatched the watcher also emits MOSAIC_READY, which starts the
+    en-face stitch and Slack QC (MOSAIC_ENFACE_STITCHED, then SLICE_READY once every
+    mosaic of the slice is stitched). These run in the deployments served by
+    `ops oct serve all` (`ops oct run` starts both).
 
     For mosaics_per_slice == 2:
       - grouping is mosaic/image-based
@@ -997,7 +934,7 @@ def watch(
     its acquisition.acquisition_mosaic_map label instead of --mosaic.
 
     When acquisition.filename_pattern has no {slice} or {acq} (e.g.
-    "spectral_{image}.nii"), image numbers are one continuous sequence: after a
+    "spectral_{image}_{modality}.nii"), image numbers are one continuous sequence: after a
     mosaic's grid_size_x * grid_size_y tiles it continues into the next mosaic and
     then the next slice, each sized by its own grid. Where it starts is saved in
     project state:
@@ -1013,21 +950,19 @@ def watch(
 
     When filenames contain {slice}/{acq}, the names place each tile and
     --slice/--mosaic only filter which tiles this watcher handles.
-
-    With {modality} in filename_pattern, only the processing input type (e.g.
-    spectral) forms batches; other mapped labels are left for previews.
-
-    With the slice and mosaic known, a background loop also stitches enface previews
-    from the acquisition's own AIP/MIP/orientation/retardance maps (found through
-    filename_pattern's {modality} and filename_modality_map) and posts them to
-    Slack. --no-previews turns off the full-acquisition preview; --batch-previews
-    also previews each complete batch.
     """
     _configure_logging(verbose)
 
     project_config = get_psoct_scan_config(project_name)
 
     scan_config = PSOCTScanConfigModel.model_validate(project_config.model_dump())
+    error = naming_error(scan_config)
+    if error:
+        raise ValueError(
+            f"Batches need each tile's en-face maps, but the input naming cannot find them: "
+            f"{error}. Name the maps with {{modality}} in acquisition.filename_pattern and map "
+            "their labels to aip/mip/ori/ret in acquisition.filename_modality_map"
+        )
     project_base_path = str(project_config.project_base_path)
     batch_size = project_config.acquisition.grid_size_y
     watch_path = Path(folder_path)
@@ -1077,25 +1012,6 @@ def watch(
     logger.info("Using mosaics_per_slice=%s", scan_config.mosaics_per_slice)
     logger.info("Using tile_saving_type=%s", scan_config.acquisition.tile_saving_type)
 
-    companions = ()
-    if previews or batch_previews:
-        preview_watcher = build_watch_previews(
-            scan_config,
-            project_name=project_name,
-            folder_path=watch_path,
-            fixed_slice_id=fixed_slice_id,
-            fixed_mosaic_slot=fixed_mosaic_slot,
-            acquisition=acquisition,
-            slice_offset=slice_offset,
-            stability_seconds=stability_seconds,
-            poll_interval=poll_interval,
-            sequence=sequence,
-            acquisition_previews=previews,
-            batch_previews=batch_previews,
-        )
-        if preview_watcher is not None:
-            companions = (preview_watcher,)
-
     watch_oct(
         project_name=project_name,
         folder_path=watch_path,
@@ -1106,12 +1022,10 @@ def watch(
         scan_config=scan_config,
         stability_seconds=stability_seconds,
         poll_interval=poll_interval,
-        direct=direct,
         force_resend=force_resend,
         refresh_hook=refresh_hook,
         min_complex_file_size_bytes=min_complex_file_size_bytes,
         fixed_slice_id=fixed_slice_id,
         fixed_mosaic_slot=fixed_mosaic_slot,
         sequence=sequence,
-        companions=companions,
     )

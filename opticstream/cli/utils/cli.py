@@ -33,12 +33,6 @@ _DEPS: dict[str, _DepSpec] = {
         git_spec="nifti-zarr @ git+https://github.com/calvinchai/nifti-zarr-py.git@port-multizarr",
         local_path=Path("/space/megaera/1/users/kchai/nifti-zarr"),
     ),
-    "psoct-toolbox": _DepSpec(
-        name="psoct-toolbox",
-        dist_name="psoct-toolbox",
-        git_spec="psoct-toolbox @ git+https://github.com/calvinchai/psoct-toolbox.git",
-        local_path=Path("/space/megaera/1/users/kchai/code/psoct-toolbox"),
-    ),
 }
 
 

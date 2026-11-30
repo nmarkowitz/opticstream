@@ -5,11 +5,18 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from opticstream.cli.oct.watch import OCTWatcherService, build_watch_previews
+from opticstream.cli.oct import watch as watch_module
+from opticstream.cli.oct.watch import OCTWatcherService
 from opticstream.config.psoct_scan_config import PSOCTAcquisitionParams
 from opticstream.flows.psoct.tile_file_reference import build_tile_file_reference_list
 from opticstream.flows.psoct.utils import mosaic_context_from_ids
-from opticstream.state.oct_project_state import OCTProjectState, OCTSequenceAnchor
+from opticstream.state.oct_project_state import (
+    OCTBatchId,
+    OCTMosaicId,
+    OCTMosaicStateView,
+    OCTProjectState,
+    OCTSequenceAnchor,
+)
 from opticstream.utils.acquisition_sequence import AcquisitionSequence, start_sequence
 
 BIG = 100 * 1024  # the watcher ignores files smaller than 100 KB
@@ -35,6 +42,16 @@ def write(folder, names):
     for name in names:
         with open(Path(folder) / name, "wb") as f:
             f.truncate(BIG)
+
+
+# Spectral tiles plus the acquisition's en-face maps: a tile is ready once it has all.
+TILE_PATTERN = "spectral_{image}_{modality}.nii"
+MAPS = ("aip", "mip", "ori", "ret", "surf")
+
+
+def write_tiles(folder, images, maps=MAPS):
+    write(folder, [f"spectral_{i:04d}.nii" for i in images])
+    write(folder, [f"spectral_{i:04d}_{m}.nii" for i in images for m in maps])
 
 
 class SequenceTests(unittest.TestCase):
@@ -95,12 +112,12 @@ def project(*mosaics):
 class ProjectClearTests(unittest.TestCase):
     def test_clear_from_second_mosaic_keeps_first_and_resets_slice(self):
         state = project((4, 7), (4, 8), (5, 9), (5, 10), (6, 11))
-        state.slices[5].set_registered(True)
+        state.slices[5].mark_completed()
         removed = state.clear_from_mosaic(5, 10)
         self.assertEqual(removed, [(5, 10), (6, 11)])
         self.assertEqual(sorted(state.slices), [4, 5])
         self.assertEqual(list(state.slices[5].mosaics), [9])
-        self.assertFalse(state.slices[5].registered)
+        self.assertEqual(state.slices[5].processing_state.value, "pending")
         self.assertEqual(sorted(state.slices[4].mosaics), [7, 8])
 
     def test_clear_from_first_mosaic_drops_slice(self):
@@ -200,17 +217,19 @@ class WatcherSequenceTests(unittest.TestCase):
     def watcher(self, folder, cfg, **kwargs):
         return OCTWatcherService(project_name="p", folder_path=Path(folder),
             project_base_path=folder, mosaic_ranges=[(1, 999)], slice_offset=0,
-            batch_size=cfg.acquisition.grid_size_y, scan_config=cfg, direct=True,
+            batch_size=cfg.acquisition.grid_size_y, scan_config=cfg,
             force_resend=False, **kwargs)
 
     def batches(self, watcher):
-        return sorted((c.source_mosaic_id, c.logical_batch, tuple(p.name for p in c.files))
+        """(source mosaic, batch, spectral files) per candidate."""
+        return sorted((c.source_mosaic_id, c.logical_batch,
+                       tuple(p.name for p in c.files if p.name.count("_") == 1))
                       for c in watcher.discover_candidates())
 
     def test_accumulating_files_move_to_next_mosaic_and_slice(self):
-        cfg = config(normal=3, tilted=2, rows=2)  # mosaic 1: 6 tiles, mosaic 2: 4 tiles
+        cfg = config(normal=3, tilted=2, rows=2, pattern=TILE_PATTERN)  # mosaic 1: 6 tiles, mosaic 2: 4 tiles
         with TemporaryDirectory() as folder:
-            write(folder, [f"spectral_{i:04d}.nii" for i in range(1, 13)])
+            write_tiles(folder, range(1, 13))
             found = self.batches(self.watcher(folder, cfg, sequence=AcquisitionSequence(cfg)))
         self.assertEqual([(m, b) for m, b, _ in found],
                          [(1, 1), (1, 2), (1, 3), (2, 1), (2, 2), (3, 1)])
@@ -218,27 +237,27 @@ class WatcherSequenceTests(unittest.TestCase):
         self.assertEqual(found[5][2], ("spectral_0011.nii", "spectral_0012.nii"))
 
     def test_start_mosaic_two_of_slice_three(self):
-        cfg = config(normal=3, tilted=2, rows=2)
+        cfg = config(normal=3, tilted=2, rows=2, pattern=TILE_PATTERN)
         with TemporaryDirectory() as folder:
-            write(folder, [f"spectral_{i:04d}.nii" for i in range(1, 7)])
+            write_tiles(folder, range(1, 7))
             seq = AcquisitionSequence(cfg, start_slice=3, start_mosaic=2)
             found = self.batches(self.watcher(folder, cfg, sequence=seq))
         # slice 3 tilted = mosaic 6 (4 tiles), then slice 4 normal = mosaic 7.
         self.assertEqual([(m, b) for m, b, _ in found], [(6, 1), (6, 2), (7, 1)])
 
     def test_tilted_batches_use_grid_size_y_tilted(self):
-        cfg = config(normal=2, tilted=2, rows=2, rows_tilted=3)  # mosaic 1: 4 tiles, mosaic 2: 6
+        cfg = config(normal=2, tilted=2, rows=2, rows_tilted=3, pattern=TILE_PATTERN)  # mosaic 1: 4 tiles, mosaic 2: 6
         with TemporaryDirectory() as folder:
-            write(folder, [f"spectral_{i:04d}.nii" for i in range(1, 11)])
+            write_tiles(folder, range(1, 11))
             found = self.batches(self.watcher(folder, cfg, sequence=AcquisitionSequence(cfg)))
         self.assertEqual([(m, b, len(files)) for m, b, files in found],
                          [(1, 1, 2), (1, 2, 2), (2, 1, 3), (2, 2, 3)])
         self.assertEqual(found[3][2], ("spectral_0008.nii", "spectral_0009.nii", "spectral_0010.nii"))
 
     def test_files_before_start_image_are_ignored(self):
-        cfg = config(normal=3, tilted=2, rows=2)
+        cfg = config(normal=3, tilted=2, rows=2, pattern=TILE_PATTERN)
         with TemporaryDirectory() as folder:
-            write(folder, [f"spectral_{i:04d}.nii" for i in range(1, 27)])
+            write_tiles(folder, range(1, 27))
             seq = AcquisitionSequence(cfg, start_slice=5, start_mosaic=2, start_image=21)
             found = self.batches(self.watcher(folder, cfg, sequence=seq))
         # Images 21-24 redo slice 5 mosaic 2 (mosaic 10); 25-26 start slice 6 (mosaic 11).
@@ -247,55 +266,114 @@ class WatcherSequenceTests(unittest.TestCase):
                           (11, 1, "spectral_0025.nii")])
 
     def test_fixed_mosaic_ignores_batches_beyond_grid(self):
-        cfg = config(normal=3, tilted=2, rows=2)
+        cfg = config(normal=3, tilted=2, rows=2, pattern=TILE_PATTERN)
         with TemporaryDirectory() as folder:
-            write(folder, [f"spectral_{i:04d}.nii" for i in range(1, 11)])
+            write_tiles(folder, range(1, 11))
             found = self.batches(self.watcher(folder, cfg, fixed_slice_id=1, fixed_mosaic_slot=1))
         self.assertEqual([(m, b) for m, b, _ in found], [(1, 1), (1, 2), (1, 3)])
 
-    def test_enface_maps_stay_out_of_spectral_batches(self):
+    def test_batches_need_spectral_and_enface_maps(self):
         cfg = config(normal=3, tilted=2, rows=2, pattern="img_{image}_{modality}.nii")
         with TemporaryDirectory() as folder:
             write(folder, [f"img_{i}_{m}.nii" for i in range(1, 5)
-                           for m in ("spectral", "aip", "mip", "ori", "ret")])
+                           for m in ("spectral", "aip", "mip", "ori", "ret", "surf")])
+            (Path(folder) / "img_4_ret.nii").unlink()
+            # Labels not mapped (e.g. the processed intensity volume) never join batches.
+            write(folder, ["img_1_processed.nii"])
             found = self.batches(self.watcher(folder, cfg, sequence=AcquisitionSequence(cfg)))
-        self.assertEqual(found, [(1, 1, ("img_1_spectral.nii", "img_2_spectral.nii")),
-                                 (1, 2, ("img_3_spectral.nii", "img_4_spectral.nii"))])
+            candidates = self.watcher(folder, cfg, sequence=AcquisitionSequence(cfg)).discover_candidates()
+        # Tile 4 has no retardance map yet, so batch 2 is not ready.
+        self.assertEqual([(m, b) for m, b, _ in found], [(1, 1)])
+        self.assertEqual(sorted(p.name for p in candidates[0].files),
+                         sorted(f"img_{i}_{m}.nii" for i in (1, 2)
+                                for m in ("spectral", "aip", "mip", "ori", "ret", "surf")))
 
-    def test_processed_input_keeps_enface_maps_in_batches(self):
-        cfg = config(normal=3, tilted=2, rows=2, pattern="img_{image}_{modality}.nii")
-        cfg.acquisition.tile_saving_type = "processed_with_spectral"
+    def test_surf_needed_only_when_mapped(self):
+        cfg = config(normal=3, tilted=2, rows=2, pattern=TILE_PATTERN)
+        cfg.acquisition.filename_modality_map = {
+            m: m for m in ("spectral", "aip", "mip", "ori", "ret")}
         with TemporaryDirectory() as folder:
-            write(folder, [f"img_{i}_{m}.nii" for i in (1, 2) for m in ("spectral", "aip")])
+            write_tiles(folder, range(1, 3), maps=("aip", "mip", "ori", "ret"))
             found = self.batches(self.watcher(folder, cfg, sequence=AcquisitionSequence(cfg)))
-        self.assertEqual(len(found[0][2]), 4)
+        self.assertEqual([(m, b) for m, b, _ in found], [(1, 1)])
 
 
-class SequencePreviewTests(unittest.TestCase):
-    @patch("opticstream.cli.oct.watch_enface.slack_notifications_enabled", return_value=False)
-    def test_previews_follow_sequence(self, slack):
-        with TemporaryDirectory() as folder:
-            cfg = config(folder, normal=3, tilted=2, rows=2, pattern="img_{image}_{modality}.nii")
-            seq = AcquisitionSequence(cfg)
-            watcher = build_watch_previews(cfg, project_name="p", folder_path=Path(folder),
-                fixed_slice_id=None, fixed_mosaic_slot=None, acquisition=None, slice_offset=0,
-                stability_seconds=0, poll_interval=1, sequence=seq, batch_previews=True)
-            worker = watcher.discover_candidates.__self__
-            maps = lambda images: [f"img_{i}_{m}.nii" for i in images
-                                   for m in ("aip", "mip", "ori", "ret", "surf")]
-            write(folder, maps(range(1, 9)))  # mosaic 1 complete + mosaic 2 batch 1
-            found = list(worker.discover())
-            self.assertEqual(found, [(1, None), (1, 1), (1, 2), (1, 3), (2, 1)])
-            mosaic2 = worker.workers[2]
-            self.assertEqual((mosaic2.ident.mosaic_id, mosaic2.acquisition, mosaic2.image_offset),
-                             (2, "tilted15deg", 6))
-            self.assertEqual([p.name for p in mosaic2.files(1)["aip"].values()],
-                             ["img_7_aip.nii", "img_8_aip.nii"])
+class MosaicReadyTests(unittest.TestCase):
+    """The watcher emits MOSAIC_READY once the last batch of a mosaic is dispatched."""
 
-            # Mosaic 1 finished (previews exist); it is dropped once mosaic 2 has started.
-            with patch.object(worker.workers[1], "discover", return_value=iter(())):
-                self.assertEqual(list(worker.discover()), [(2, 1)])
-            self.assertIn(1, worker.finished)
+    def setUp(self):
+        self.temp = TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.folder = Path(self.temp.name)
+        self.cfg = config(normal=2, tilted=2, rows=2, pattern=TILE_PATTERN)
+        self.recorded = {}  # (slice, mosaic) -> set of recorded batch ids
+        self.emitted = []
+
+        def open_batch(batch_ident):
+            self.recorded.setdefault((batch_ident.slice_id, batch_ident.mosaic_id), set()).add(
+                batch_ident.batch_id)
+
+        class Batch:
+            def __init__(self, ident):
+                self.ident = ident
+
+            def __enter__(self):
+                open_batch(self.ident)
+                return SimpleNamespace(mark_completed=lambda: None)
+
+            def __exit__(self, *exc):
+                return False
+
+        def peek_mosaic(mosaic_ident):
+            ids = self.recorded.get((mosaic_ident.slice_id, mosaic_ident.mosaic_id))
+            if not ids:
+                return None
+            return OCTMosaicStateView(
+                slice_id=mosaic_ident.slice_id, mosaic_id=mosaic_ident.mosaic_id,
+                batches={b: dict(slice_id=mosaic_ident.slice_id,
+                                 mosaic_id=mosaic_ident.mosaic_id, batch_id=b) for b in ids})
+
+        service = SimpleNamespace(peek_batch=lambda batch_ident: None,
+                                  open_batch=lambda batch_ident: Batch(batch_ident),
+                                  peek_mosaic=peek_mosaic)
+        for target, value in (
+            ("OCT_STATE_SERVICE", service),
+            ("emit_batch_psoct_event", lambda *a, **k: None),
+            ("oct_batch_ident", lambda project, mosaic_id, batch_id: OCTBatchId(
+                project_name=project, slice_id=(mosaic_id - 1) // 2 + 1,
+                mosaic_id=mosaic_id, batch_id=batch_id)),
+            ("emit_mosaic_psoct_event",
+             lambda event, ident, extra_payload: self.emitted.append((event, ident, extra_payload))),
+        ):
+            patcher = patch.object(watch_module, target, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def dispatch(self, sequence):
+        watcher = OCTWatcherService(
+            project_name="p", folder_path=self.folder, project_base_path=str(self.folder),
+            mosaic_ranges=[(1, 999)], slice_offset=0, batch_size=2, scan_config=self.cfg,
+            force_resend=False, sequence=sequence)
+        for candidate in sorted(watcher.discover_candidates(),
+                                key=lambda c: (c.source_mosaic_id, c.logical_batch)):
+            watcher.process(candidate)
+
+    def test_emitted_once_after_last_batch_with_preview_source(self):
+        sequence = AcquisitionSequence(self.cfg)
+        write_tiles(self.folder, range(1, 4))  # mosaic 1: batch 1 and half of batch 2
+        self.dispatch(sequence)
+        self.assertEqual(self.emitted, [])
+        write_tiles(self.folder, range(4, 9))  # rest of mosaic 1, all of mosaic 2
+        self.dispatch(sequence)
+        self.assertEqual([(e, i.mosaic_id) for e, i, _ in self.emitted],
+                         [(watch_module.MOSAIC_READY, 1), (watch_module.MOSAIC_READY, 2)])
+        _, ident, payload = self.emitted[1]
+        self.assertEqual(ident, OCTMosaicId(project_name="p", slice_id=1, mosaic_id=2))
+        self.assertEqual(payload["input_dir"], str(self.folder.resolve()))
+        self.assertEqual(payload["acquisition"], "tilted15deg")
+        # Mosaic 2 starts at image 5 of the continuous numbering.
+        self.assertEqual(payload["image_offset"], 4)
+        self.assertEqual(self.emitted[0][2]["image_offset"], 0)
 
 
 if __name__ == "__main__":

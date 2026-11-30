@@ -11,7 +11,7 @@ from opticstream.hooks.publish_hooks import (
 )
 from opticstream.events import BATCH_READY, get_event_trigger
 from opticstream.events.psoct_event_emitters import emit_batch_psoct_event
-from opticstream.events.psoct_events import BATCH_ARCHIVED, BATCH_COMPLEX_ARCHIVED
+from opticstream.events.psoct_events import BATCH_ARCHIVED
 from opticstream.flows.psoct.tile_file_reference import (
     TileFileReference,
     build_tile_file_reference_list,
@@ -21,7 +21,6 @@ from opticstream.flows.psoct.utils import (
     load_scan_config_for_payload,
     mosaic_context_from_ids,
     path_list_from_payload,
-    processed_output_prefix,
 )
 from opticstream.state.milestone_wrappers_psoct import oct_batch_processing_milestone
 from opticstream.state.oct_project_state import OCT_STATE_SERVICE, OCTBatchId
@@ -118,66 +117,6 @@ def _write_batch_sidecars(
     return [str(path) for path in written] if bids_sidecars_upload_enabled() else []
 
 
-@task(on_failure=[slack_notification_hook])
-def archive_complex_tiles(
-    batch_id: OCTBatchId,
-    file_reference_list: list[TileFileReference],
-    *,
-    acquisition_label: str,
-    archive_path: Path,
-    complex_tile_name_format: str,
-    complex_dir: Path,
-    sidecars: dict[int, dict[str, Any]] | None = None,
-) -> list[str]:
-    """gzip each tile's saved complex volume into the archive; returns the archived paths.
-
-    ``sidecars`` are written next to the archives and, unless their DANDI upload is off,
-    included in the returned list (which feeds the complex-tile upload).
-
-    Each uncompressed ``<prefix>_complex.nii`` is deleted once the whole batch's
-    gzipped archive copies are validated; the archive copies are never deleted.
-    The caller emits BATCH_COMPLEX_ARCHIVED (see ``emit_batch_complex_archived``).
-    """
-    logger = get_run_logger()
-    with OCT_STATE_SERVICE.open_batch(batch_ident=batch_id) as batch:
-        batch.reset_complex_uploaded()
-    local_paths = []
-    futures = []
-    for ref in file_reference_list:
-        local = complex_dir / f"{processed_output_prefix(batch_id.mosaic_id, ref.tile_number)}_complex.nii"
-        if not local.is_file():
-            raise FileNotFoundError(f"Complex output missing for tile {ref.tile_number}: {local}")
-        output_name = complex_tile_name_format.format(
-            project_name=batch_id.project_name,
-            slice_id=batch_id.slice_id,
-            tile_id=ref.tile_number,
-            acq=acquisition_label,
-        )
-        local_paths.append(local)
-        futures.append(archive_file.submit(local, archive_path / output_name))
-    archived = [str(future.result()) for future in futures]
-    files_with_issue = check_archive_result(batch_id, archived)
-    if files_with_issue:
-        raise RuntimeError(
-            "Complex archive validation failed for "
-            f"{len(files_with_issue)} file(s): " + " | ".join(files_with_issue)
-        )
-    for local in local_paths:
-        local.unlink()
-    logger.info("Archived %d complex tiles for %s", len(archived), batch_id)
-    return archived + _write_batch_sidecars(
-        sidecars,
-        {ref.tile_number: path for ref, path in zip(file_reference_list, archived)},
-        batch_id,
-    )
-
-
-def emit_batch_complex_archived(batch_id: OCTBatchId, file_list: list[str]) -> None:
-    emit_batch_psoct_event(
-        BATCH_COMPLEX_ARCHIVED, batch_id, extra_payload={"file_list": file_list}
-    )
-
-
 def check_archive_result(
     batch_id: OCTBatchId,
     archived_file_paths: list[str],
@@ -218,10 +157,11 @@ def archive_tile_batch_flow(
     *,
     force_rerun: bool = False,
 ) -> None:
-    """Archive a batch's raw tiles, independent of (and concurrent with) MATLAB processing.
+    """Archive a batch's raw tiles (spectral, or complex input); a no-op when ``archive_path`` is unset.
 
-    Runs regardless of ``matlab_processing_enabled``; a no-op when ``archive_path``
-    is unset. BATCH_ARCHIVED then triggers the DANDI upload.
+    ``file_list`` may also hold the tiles' en-face maps (the watcher sends every
+    file of the batch); only each tile's raw input is archived. BATCH_ARCHIVED then
+    triggers the DANDI upload.
     """
     if not config.archive_path:
         get_run_logger().info("archive_path not configured; skipping archive of %s", batch_id)
@@ -273,8 +213,7 @@ def to_deployment(
     """
     Create both deployments:
     - manual `archive_tile_batch_flow` (ad-hoc reruns)
-    - event-driven `archive_tile_batch_event_flow` (triggered by BATCH_READY,
-      alongside but independent of `process_tile_batch_event_flow`)
+    - event-driven `archive_tile_batch_event_flow` (triggered by BATCH_READY)
     """
     manual = archive_tile_batch_flow.to_deployment(
         name=deployment_name,

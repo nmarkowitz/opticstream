@@ -23,7 +23,7 @@ from opticstream.utils.acquisition_sequence import AcquisitionSequence
 MAP = {"normal0deg": 1, "tilted15deg": 2}
 
 
-def config(normal=2, tilted=1, rows=2, save_volume=False):
+def config(normal=2, tilted=1, rows=2):
     # N1 = 2 x 2 = 4 normal tiles, N2 = 1 x 2 = 2 tilted tiles per slice.
     return SimpleNamespace(
         mosaics_per_slice=2,
@@ -31,7 +31,6 @@ def config(normal=2, tilted=1, rows=2, save_volume=False):
             grid_size_x_normal=normal, grid_size_x_tilted=tilted, grid_size_y=rows,
             tile_overlap_x_normal=0, tile_overlap_y_normal=0,
             tile_overlap_x_tilted=0, tile_overlap_y_tilted=0, acquisition_mosaic_map=MAP),
-        processing=SimpleNamespace(save_volume_outputs=save_volume),
     )
 
 
@@ -65,7 +64,7 @@ class ReusedNumberGuardTests(unittest.TestCase):
         return OCTWatcherService(
             project_name="test", folder_path=Path(folder), project_base_path=folder,
             mosaic_ranges=[(1, 100)], slice_offset=0, batch_size=2,
-            scan_config=config(), direct=True, force_resend=False,
+            scan_config=config(), force_resend=False,
             sequence=AcquisitionSequence(config()))
 
     def candidate(self, folder):
@@ -83,7 +82,7 @@ class ReusedNumberGuardTests(unittest.TestCase):
         with patch("opticstream.cli.oct.watch.oct_batch_ident", return_value="batch-1"), \
                 patch("opticstream.cli.oct.watch.OCT_STATE_SERVICE") as state, \
                 patch("opticstream.tasks.slack_notification.send_slack_message_webhook") as slack, \
-                patch.object(service, "_process_direct") as direct, \
+                patch.object(service, "_process_event") as direct, \
                 self.assertLogs("opticstream.cli.oct.watch", level="INFO") as logs:
             state.peek_batch.return_value = existing
             result = service.process(self.candidate(folder))
@@ -112,12 +111,12 @@ def finished_batch(mosaic_id, batch_id, archived=True, uploaded=True):
     return OCTBatchStateView(slice_id=1, mosaic_id=mosaic_id, batch_id=batch_id,
                              processing_state=ProcessingState.COMPLETED,
                              processing_finished_at=datetime.now(),
-                             archived=archived, uploaded=uploaded)
+                             archived=archived, dandi_uploaded=uploaded)
 
 
 class ProgressTests(unittest.TestCase):
     def test_table(self):
-        # Slice 1: normal stitched, tilted all batches done. Slice 2: normal 1 of 2 batches.
+        # Slice 1: normal stitched, tilted all batches ready. Slice 2: normal 1 of 2 batches.
         slice1 = OCTSliceStateView(slice_id=1, mosaics={
             1: OCTMosaicStateView(slice_id=1, mosaic_id=1, enface_stitched=True,
                                   batches={1: finished_batch(1, 1), 2: finished_batch(1, 2)}),
@@ -126,25 +125,24 @@ class ProgressTests(unittest.TestCase):
         })
         slice2 = OCTSliceStateView(slice_id=2, mosaics={
             3: OCTMosaicStateView(slice_id=2, mosaic_id=3,
-                                  batches={1: finished_batch(3, 1),
-                                           2: OCTBatchStateView(slice_id=2, mosaic_id=3,
-                                                                batch_id=2, archived=True)}),
+                                  batches={1: finished_batch(3, 1)}),
         })
         view = OCTProjectStateView(slices={1: slice1, 2: slice2})
         self.assertEqual(format_progress(view, config()).splitlines(), [
-            "slice  normal0deg_archive  normal0deg_upload  normal0deg_process"
-            "  tilted15deg_archive  tilted15deg_upload  tilted15deg_process",
+            "slice  normal0deg_archive  normal0deg_upload  normal0deg_stitch"
+            "  tilted15deg_archive  tilted15deg_upload  tilted15deg_stitch",
             "1      done                done               done"
-            "                done                 0/1                 stitching",
-            "2      done                1/2                1/2 batches"
-            "         -                    -                   -",
+            "               done                 0/1                 stitching",
+            "2      1/2                 1/2                1/2 batches"
+            "        -                    -                   -",
         ])
 
-    def test_volume_required_when_saved(self):
-        mosaic = OCTMosaicStateView(slice_id=1, mosaic_id=1, enface_stitched=True,
-                                    batches={1: finished_batch(1, 1), 2: finished_batch(1, 2)})
-        view = OCTProjectStateView(slices={1: OCTSliceStateView(slice_id=1, mosaics={1: mosaic})})
-        self.assertIn("stitching", format_progress(view, config(save_volume=True)))
+    def test_legacy_uploaded_flag_reads_as_dandi_uploaded(self):
+        batch = OCTBatchStateView.model_validate(dict(
+            slice_id=1, mosaic_id=1, batch_id=1, archived=True, uploaded=True,
+            complexed=True, enface_processed=True))
+        self.assertTrue(batch.dandi_uploaded)
+        self.assertNotIn("uploaded", batch.model_dump())
 
     def test_empty_project(self):
         self.assertEqual(format_progress(OCTProjectStateView(), config()),

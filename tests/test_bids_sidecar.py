@@ -1,5 +1,4 @@
-"""BIDS sidecar JSON for archived raw and complex OCT tiles."""
-import json
+"""BIDS sidecar JSON for archived raw OCT tiles."""
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -177,48 +176,6 @@ class SwitchTests(unittest.TestCase):
 
 
 class ArchiveIntegrationTests(unittest.TestCase):
-    def archive_complex(self, root, upload):
-        complex_dir = root / "complex"
-        complex_dir.mkdir()
-        refs = [SimpleNamespace(tile_number=n) for n in (1, 2)]
-        for n in (1, 2):
-            # Complex tiles are [4 x A-lines, B-lines, depth].
-            write_nifti(complex_dir / f"mosaic_001_image_{n:04d}_complex.nii", (8, 2, 5),
-                        np.float32)
-        batch = OCTBatchId(project_name="sub-T", slice_id=1, mosaic_id=1, batch_id=1)
-        sidecars = bids_sidecar.batch_sidecars(scan_config(), context(1), [1, 2])
-
-        def submit(local, out):
-            return SimpleNamespace(result=lambda: archive_flow.archive_file.fn(local, out))
-
-        with patch.object(archive_flow, "get_run_logger", return_value=Mock()), \
-             patch.object(archive_flow, "OCT_STATE_SERVICE"), \
-             patch("opticstream.tasks.archive_file.get_run_logger", return_value=Mock()), \
-             patch.object(archive_flow.archive_file, "submit", side_effect=submit), \
-             patch.object(archive_flow, "check_archive_result", return_value=[]), \
-             variables(**{"bids-sidecars-dandi-upload-enabled": upload}):
-            return archive_flow.archive_complex_tiles.fn(
-                batch, refs, acquisition_label="normal0deg", archive_path=root / "archive",
-                complex_tile_name_format="t-{tile_id:04d}_desc-complex_OCT.nii.gz",
-                complex_dir=complex_dir, sidecars=sidecars)
-
-    def test_complex_sidecars_written_and_uploaded(self):
-        with TemporaryDirectory() as root:
-            archived = self.archive_complex(Path(root), upload=True)
-            names = [Path(p).name for p in archived]
-            self.assertEqual(names, ["t-0001_desc-complex_OCT.nii.gz",
-                                     "t-0002_desc-complex_OCT.nii.gz",
-                                     "t-0001_desc-complex_OCT.json",
-                                     "t-0002_desc-complex_OCT.json"])
-            content = json.loads(Path(archived[2]).read_text(encoding="utf-8"))
-            self.assertEqual(content["ChunkTransformationMatrix"][1][2], 2.8)
-
-    def test_sidecars_written_but_not_uploaded_when_upload_off(self):
-        with TemporaryDirectory() as root:
-            archived = self.archive_complex(Path(root), upload=False)
-            self.assertEqual(len(archived), 2)
-            self.assertTrue((Path(root) / "archive" / "t-0001_desc-complex_OCT.json").is_file())
-
     def test_raw_archive_flow_passes_sidecars_only_when_enabled(self):
         batch = OCTBatchId(project_name="sub-T", slice_id=1, mosaic_id=1, batch_id=1)
         refs = {1: SimpleNamespace(tile_number=1), 2: SimpleNamespace(tile_number=2)}

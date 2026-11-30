@@ -11,7 +11,6 @@ from niizarr import ZarrConfig
 
 from opticstream.config.psoct_scan_config import PSOCTAcquisitionParams, PSOCTScanConfigModel
 from opticstream.flows.psoct import acquisition_preview_flow as preview
-from opticstream.cli.oct.watch_enface import EnfacePreviewWatcher
 from opticstream.state.oct_project_state import OCTMosaicId
 
 
@@ -60,14 +59,15 @@ class PreviewTests(unittest.TestCase):
         cfg.acquisition.filename_modality_map = {"spectral": "spectral", "aip": "aip"}
         self.assertIn("mip, ori, ret", preview.naming_error(cfg))
 
-    def test_expected_tiles_by_batch(self):
-        self.create_tiles()
-        files = preview.expected_tiles(self.cfg, self.ident, self.root, "normal", 2)
-        self.assertEqual(list(files["aip"]), [2, 3])
+    def test_expected_tiles_with_image_offset(self):
+        self.create_tiles(8)
+        files = preview.expected_tiles(self.cfg, self.ident, self.root, "normal")
+        self.assertEqual(list(files["aip"]), [0, 1, 2, 3])
         self.assertEqual(files["aip"][2].name, "aip_0003.nii")
-        self.assertEqual(files["ori"][3].name, "ori_0004.nii")
-        with self.assertRaises(ValueError):
-            preview.expected_tiles(self.cfg, self.ident, self.root, "normal", 3)
+        # Continuous numbering: tile 1 of this mosaic is image 1 + image_offset.
+        files = preview.expected_tiles(self.cfg, self.ident, self.root, "normal", image_offset=4)
+        self.assertEqual(files["aip"][0].name, "aip_0005.nii")
+        self.assertEqual(files["ori"][3].name, "ori_0008.nii")
 
     def test_modality_labels_and_any_padding(self):
         self.cfg = config(self.root, "spectral_{image}_{modality}.nii")
@@ -79,25 +79,24 @@ class PreviewTests(unittest.TestCase):
                      "spectral_0003_processed_surface_finding.nii",
                      "spectral_0003_processed_aip.nii.bak"):
             (self.root / name).write_bytes(b"x")
-        files = preview.expected_tiles(self.cfg, self.ident, self.root, "normal", 2)
+        files = preview.expected_tiles(self.cfg, self.ident, self.root, "normal")
         self.assertEqual(files["aip"][2].name, "spectral_0003_processed_aip.nii")
         self.assertEqual(files["aip"][3].name, "spectral_4_processed_aip.nii")
         self.assertEqual(files["ori"][2].name, "spectral_0003_processed_orientation.nii")
         # Missing tiles get a path that does not exist.
         self.assertFalse(files["mip"][2].exists())
-        files = preview.expected_tiles(self.cfg, self.ident, self.root, "normal", 1)
         self.assertFalse(files["aip"][0].exists())
 
     def test_slice_and_acquisition_filter_and_ambiguity(self):
         self.cfg = config(self.root, "s{slice}_{acq}_{modality}_{image}.nii")
         for name in ("s1_normal_aip_01.nii", "s2_normal_aip_02.nii", "s1_tilted_aip_02.nii"):
             (self.root / name).write_bytes(b"x")
-        files = preview.expected_tiles(self.cfg, self.ident, self.root, "normal", 1)
+        files = preview.expected_tiles(self.cfg, self.ident, self.root, "normal")
         self.assertEqual(files["aip"][0].name, "s1_normal_aip_01.nii")
         self.assertFalse(files["aip"][1].exists())
         (self.root / "s1_normal_aip_1.nii").write_bytes(b"x")
         with self.assertRaises(ValueError):
-            preview.expected_tiles(self.cfg, self.ident, self.root, "normal", 1)
+            preview.expected_tiles(self.cfg, self.ident, self.root, "normal")
 
     def test_block_migration_drops_enface_preview(self):
         legacy = dict(
@@ -112,6 +111,26 @@ class PreviewTests(unittest.TestCase):
         legacy["enface_preview"] = {}
         self.assertEqual(
             PSOCTScanConfigModel.model_validate(legacy).acquisition.orientation_units, "degrees")
+
+    def test_block_migration_drops_matlab_fields(self):
+        """Blocks saved while MATLAB processing existed still load."""
+        legacy = dict(
+            project_name="p", project_base_path=str(self.root), zarr_config=ZarrConfig(),
+            acquisition=dict(grid_size_y=2, grid_size_x_normal=2, grid_size_x_tilted=2),
+            matlab_processing_enabled=True, matlab_root="/opt/psoct-toolbox/matlab",
+            processing=dict(interpolation_method="wavelength", save_volume_outputs=True,
+                            matlab_num_workers=4, flip_z=True),
+            complex_tile_name_format="{tile_id}.nii.gz", volume_modalities=["dBI"],
+            stitch_3d_volumes=True, mosaic_volume_format="v", mosaic_mask_format="m",
+            slice_registered_format="r", mask_threshold_normal=60.0,
+            mask_threshold_tilted=55.0, crop_focus_plane_depth=500,
+            crop_focus_plane_offset=30, stitched_enface_slack_upload=True)
+        migrated = PSOCTScanConfigModel.model_validate(legacy)
+        dumped = migrated.model_dump()
+        for name in legacy:
+            if name not in ("project_name", "project_base_path", "zarr_config", "acquisition"):
+                self.assertNotIn(name, dumped)
+        self.assertEqual(migrated.acquisition.grid_size_y, 2)
 
     def test_single_tile_overlap_becomes_normal_overlap(self):
         legacy = dict(grid_size_y=2, grid_size_x_normal=2, grid_size_x_tilted=2, tile_overlap=15)
@@ -139,14 +158,11 @@ class PreviewTests(unittest.TestCase):
     def test_tilted_mosaic_uses_grid_size_y_tilted(self):
         self.cfg.acquisition.grid_size_y_tilted = 3
         tilted = OCTMosaicId(project_name="test", slice_id=1, mosaic_id=2)
-        self.assertEqual(list(preview.expected_tiles(self.cfg, tilted, self.root, "t", 2)["aip"]),
-                         [3, 4, 5])
         self.assertEqual(len(preview.expected_tiles(self.cfg, tilted, self.root, "t")["aip"]), 9)
         # Normal mosaics keep grid_size_y.
-        self.assertEqual(list(preview.expected_tiles(self.cfg, self.ident, self.root, "n", 2)["aip"]),
-                         [2, 3])
+        self.assertEqual(len(preview.expected_tiles(self.cfg, self.ident, self.root, "n")["aip"]), 4)
         self.create_tiles(9)
-        def stitch(cfg, files, modality, output, batch_id, per_strip=None, overlap=None):
+        def stitch(cfg, files, modality, output, per_strip=None, overlap=None):
             output.parent.mkdir(parents=True, exist_ok=True)
             output.write_bytes(b"jpeg")
         with patch.object(preview, "stitch_preview_modality", side_effect=stitch) as stitched, \
@@ -156,22 +172,23 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual({c.kwargs["per_strip"] for c in stitched.call_args_list}, {3})
         # Tilted mosaics stitch with their own (x, y) overlap.
         self.assertEqual({c.kwargs["overlap"] for c in stitched.call_args_list}, {(42, 0)})
-        # 3 strips of 3 tiles: tile 4 starts the second strip.
+        # 3 strips of 3 tiles, snake by rows from the top: tiles 1-3 share a row and
+        # tile 4 starts the second one.
         files = {i: Path(f"/data/image_{i + 1}.nii") for i in range(9)}
         with TemporaryDirectory() as scratch:
             import yaml
             out = preview.tile_config(self.cfg, files, (10, 20), 0, Path(scratch) / "t.yaml", 3)
-            xs = {t["tile_number"]: t["x"] for t in yaml.safe_load(out.read_text())["tiles"]}
-        self.assertEqual(len(set(xs.values())), 3)
-        self.assertEqual(xs[1], xs[3])
-        self.assertNotEqual(xs[3], xs[4])
+            ys = {t["tile_number"]: t["y"] for t in yaml.safe_load(out.read_text())["tiles"]}
+        self.assertEqual(len(set(ys.values())), 3)
+        self.assertEqual(ys[1], ys[3])
+        self.assertNotEqual(ys[3], ys[4])
 
     def test_tile_config_uses_linc_convert_grid(self):
         from linc_convert.modalities.psoct import generate_tile_config as grids
         # Fixed traversal; non-square acquisition: 3 strips of 2 tiles.
-        self.assertEqual((preview.GRID_TYPE, preview.GRID_ORDER), ("snake-by-columns", "up-right"))
-        expected = grids._generate_snake_by_columns(3, 2, 10, 20, .2, .2, "up-right",
-                                                    "tile_{tile_number:04d}.nii")
+        self.assertEqual((preview.GRID_TYPE, preview.GRID_ORDER), ("snake-by-rows", "left-down"))
+        expected = grids._generate_snake_by_rows(3, 2, 10, 20, .2, .2, "left-down",
+                                                 "tile_{tile_number:04d}.nii")
         expected = [(round(t["x"]), round(t["y"])) for t in expected]
         files = {i: Path(f"/data/image_{i + 7}.nii") for i in range(6)}
         actual = self.layout(files)
@@ -179,29 +196,6 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual([actual[i][:2] for i in range(6)],
                          [(x - x0, y - y0) for x, y in expected])
         self.assertEqual(actual[4][2], str(Path("/data/image_11.nii")))
-        for batch in range(1, 4):
-            points = expected[(batch - 1) * 2:batch * 2]
-            cropped = [(x - min(p[0] for p in points), y - min(p[1] for p in points)) for x, y in points]
-            strip = self.layout({i: files[i] for i in range((batch - 1) * 2, batch * 2)})
-            self.assertEqual([strip[i][:2] for i in sorted(strip)], cropped)
-
-    @patch("opticstream.cli.oct.watch_enface.slack_notifications_enabled", return_value=False)
-    def test_complete_batches_and_acquisition_only(self, slack):
-        watcher = EnfacePreviewWatcher(self.cfg, self.ident, self.root, "normal",
-                                       batch_previews=True)
-        self.create_tiles(2)
-        self.assertEqual(list(watcher.discover()), [1])
-        self.create_tiles(4)
-        self.assertEqual(list(watcher.discover()), [None, 1, 2])
-        (self.root / "ret_0004.nii").unlink()
-        self.assertEqual(list(watcher.discover()), [1])
-
-    def test_preview_switches_choose_candidates(self):
-        make = lambda **kw: EnfacePreviewWatcher(self.cfg, self.ident, self.root, "normal", **kw)
-        self.assertEqual(make().candidates, [None])
-        self.assertEqual(make(batch_previews=True).candidates, [None, 1, 2])
-        self.assertEqual(make(acquisition_previews=False, batch_previews=True).candidates, [1, 2])
-        self.assertEqual(make(acquisition_previews=False).candidates, [])
 
     def test_tilted_grid(self):
         ident = OCTMosaicId(project_name="test", slice_id=1, mosaic_id=2)
@@ -211,38 +205,38 @@ class PreviewTests(unittest.TestCase):
     @patch.object(preview, "slack_notifications_enabled", return_value=False)
     def test_checkpoint_resume_then_slack(self, slack):
         self.create_tiles()
-        def stitch(cfg, files, modality, output, batch_id, per_strip=None, overlap=None):
+        def stitch(cfg, files, modality, output, per_strip=None, overlap=None):
             output.parent.mkdir(parents=True, exist_ok=True)
             output.write_bytes(b"jpeg")
         with patch.object(preview, "stitch_preview_modality", side_effect=stitch) as stitch_mock, \
              patch.object(preview, "upload_multiple_files_to_slack") as upload:
-            preview.preview_enface_batch.fn(self.cfg, self.ident, self.root, "normal", 1)
+            preview.run_preview(self.cfg, self.ident, self.root, "normal")
             self.assertEqual(stitch_mock.call_count, len(preview.MODALITIES))
             upload.assert_not_called()
-            preview.preview_enface_batch.fn(self.cfg, self.ident, self.root, "normal", 1)
+            preview.run_preview(self.cfg, self.ident, self.root, "normal")
             self.assertEqual(stitch_mock.call_count, len(preview.MODALITIES))
             slack.return_value = True
             upload.side_effect = lambda **kw: {p: True for p in kw["filepaths"]}
-            preview.preview_enface_batch.fn(self.cfg, self.ident, self.root, "normal", 1)
-            preview.preview_enface_batch.fn(self.cfg, self.ident, self.root, "normal", 1)
+            preview.run_preview(self.cfg, self.ident, self.root, "normal")
+            preview.run_preview(self.cfg, self.ident, self.root, "normal")
             upload.assert_called_once()
             self.assertEqual(stitch_mock.call_count, len(preview.MODALITIES))
 
     @patch.object(preview, "slack_notifications_enabled", return_value=True)
     def test_failed_upload_retries_only_missing_modalities(self, slack):
         self.create_tiles()
-        def stitch(cfg, files, modality, output, batch_id, per_strip=None, overlap=None):
+        def stitch(cfg, files, modality, output, per_strip=None, overlap=None):
             output.parent.mkdir(parents=True, exist_ok=True)
             output.write_bytes(b"jpeg")
         with patch.object(preview, "stitch_preview_modality", side_effect=stitch) as stitched, \
              patch.object(preview, "upload_multiple_files_to_slack") as upload:
             upload.side_effect = lambda **kw: {p: not Path(p).stem.endswith("_ret") for p in kw["filepaths"]}
             with self.assertRaises(RuntimeError):
-                preview.run_preview(self.cfg, self.ident, self.root, "normal", 1)
+                preview.run_preview(self.cfg, self.ident, self.root, "normal")
             self.assertTrue(upload.call_args.kwargs["initial_comment"].endswith(
                 "\nOrder: aip, mip, orientation, retardance, surface finding"))
             upload.side_effect = lambda **kw: {p: True for p in kw["filepaths"]}
-            preview.run_preview(self.cfg, self.ident, self.root, "normal", 1)
+            preview.run_preview(self.cfg, self.ident, self.root, "normal")
             self.assertEqual(len(upload.call_args.kwargs["filepaths"]), 1)
             self.assertTrue(upload.call_args.kwargs["initial_comment"].endswith("\nOrder: retardance"))
             self.assertEqual(stitched.call_count, len(preview.MODALITIES))
@@ -250,54 +244,34 @@ class PreviewTests(unittest.TestCase):
     @patch.object(preview, "slack_notifications_enabled", return_value=False)
     def test_outputs_in_slice_folder_named_by_mosaic(self, slack):
         self.create_tiles()
-        def stitch(cfg, files, modality, output, batch_id, per_strip=None, overlap=None):
+        def stitch(cfg, files, modality, output, per_strip=None, overlap=None):
             output.parent.mkdir(parents=True, exist_ok=True)
             output.write_bytes(b"jpeg")
         folder = self.root / "out" / "slice-01" / "acquisition_previews"
         with patch.object(preview, "stitch_preview_modality", side_effect=stitch):
             result = preview.run_preview(self.cfg, self.ident, self.root, "normal")
-            preview.run_preview(self.cfg, self.ident, self.root, "normal", 2)
             mosaic2 = OCTMosaicId(project_name="test", slice_id=1, mosaic_id=2)
             self.cfg.acquisition.grid_size_x_tilted = 2
             preview.run_preview(self.cfg, mosaic2, self.root, "tilted")
         self.assertEqual(result["aip"], str(folder / "mosaic_001_aip.jpg"))
         names = {p.name for p in folder.iterdir()}
-        for prefix in ("mosaic_001", "mosaic_001_batch_0002", "mosaic_002"):
+        for prefix in ("mosaic_001", "mosaic_002"):
             for m in preview.MODALITIES:
                 self.assertIn(f"{prefix}_{m}.jpg", names)
             self.assertIn(f"{prefix}_progress.json", names)
-        self.assertEqual(len(names), 3 * (len(preview.MODALITIES) + 1))  # JPEGs only, no NIfTI
+        self.assertEqual(len(names), 2 * (len(preview.MODALITIES) + 1))  # JPEGs only, no NIfTI
 
     def test_changed_input_invalidates_progress(self):
         self.create_tiles()
-        files = preview.expected_tiles(self.cfg, self.ident, self.root, "normal", 1)
+        files = preview.expected_tiles(self.cfg, self.ident, self.root, "normal")
         before = preview.fingerprint(self.cfg, files)
-        progress_file = preview.progress_path(self.cfg, self.ident, 1)
+        progress_file = preview.progress_path(self.cfg, self.ident)
         preview.save_progress(progress_file, {"signature": before, "stitched": list(preview.MODALITIES), "uploaded": []})
         with (self.root / "aip_0001.nii").open("ab") as stream:
             stream.write(b"changed")
         after = preview.fingerprint(self.cfg, files)
         self.assertNotEqual(before, after)
         self.assertEqual(preview.read_progress(progress_file, after)["stitched"], [])
-
-    @patch("opticstream.cli.oct.watch_enface.slack_notifications_enabled", return_value=False)
-    def test_polling_waits_for_stability(self, slack):
-        from opticstream.utils.polling_watcher import PollingStableWatcher
-        self.create_tiles(2)
-        worker = EnfacePreviewWatcher(self.cfg, self.ident, self.root, "normal",
-                                      batch_previews=True)
-        with patch.object(worker, "process", return_value=1) as process:
-            poller = PollingStableWatcher(discover_candidates=worker.discover,
-                candidate_key=lambda batch: batch, fingerprint=worker.fingerprint,
-                process=process, stability_seconds=15)
-            with patch("opticstream.utils.polling_watcher.time.time") as clock:
-                for instant in (0, 1, 10):
-                    clock.return_value = instant
-                    poller._run_iteration()
-                process.assert_not_called()
-                clock.return_value = 17
-                poller._run_iteration()
-                process.assert_called_once_with(1)
 
     def test_real_mosaic2d_singleton_nifti(self):
         from linc_convert.modalities.psoct import mosaic as linc_mosaic
@@ -329,11 +303,11 @@ class PreviewTests(unittest.TestCase):
                              sorted({"aip.jpg", modality + ".jpg"}))
             result = stitched["data"]
             self.assertEqual(result.shape, (16, 12))
-            # snake-by-columns / up-right: strip 1 goes up from the bottom-left
-            # (tile 1 below tile 2), strip 2 comes back down (tile 3 above tile 4).
-            self.assertAlmostEqual(result[3, 9], 1, places=4)
+            # snake-by-rows / left-down: the first row (y = 0) runs right to left
+            # (tile 1 right of tile 2), the second comes back left to right.
+            self.assertAlmostEqual(result[11, 3], 1, places=4)
             self.assertAlmostEqual(result[3, 3], 2, places=4)
-            self.assertAlmostEqual(result[11, 3], 3, places=4)
+            self.assertAlmostEqual(result[3, 9], 3, places=4)
             self.assertAlmostEqual(result[11, 9], 4, places=4)
 
     def test_radian_orientation_read_as_radians(self):

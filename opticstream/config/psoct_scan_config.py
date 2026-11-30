@@ -16,7 +16,6 @@ from prefect.blocks.system import Secret
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from niizarr import ZarrConfig
-import psoct_toolbox
 from opticstream.config.utils import with_positions
 from opticstream.utils.naming_convention import normalize_project_name
     
@@ -43,14 +42,6 @@ class EnfaceModality(str, Enum):
     MUS = "mus"
 
 
-class VolumeModality(str, Enum):
-    """Enumeration of volume modalities."""
-
-    DBI = "dBI"
-    R3D = "R3D"
-    O3D = "O3D"
-
-
 @with_positions
 class PSOCTAcquisitionParams(BaseModel):
     """Physical / hardware facts about the acquisition."""
@@ -59,12 +50,12 @@ class PSOCTAcquisitionParams(BaseModel):
     filename_pattern: Optional[str] = Field(
         default="spectral_{image}_{modality}.nii",
         description=(
-            "Full input filename template; the default spectral_{image}.nii numbers tiles "
+            "Full input filename template; the default spectral_{image}_{modality}.nii numbers tiles "
             "continuously across mosaics and slices; null selects legacy mosaic_<M>_image_<N> naming. "
             "Example: sub-{subject}_sample-slice{slice}_chunk-{image}_acq-{acq}_{modality}{extension}. "
             "slice037/chunk-0041/acq-normal0deg means slice 37, image 41, and the mosaic slot mapped from normal0deg. "
             "Required placeholder: {image}; optional: {slice}, {acq} (acquisition label), {subject}, {modality}, {extension}. "
-            "Without {slice}/{acq} (e.g. spectral_{image}.nii), pass them to `ops oct watch` "
+            "Without {slice}/{acq} (e.g. spectral_{image}_{modality}.nii), pass them to `ops oct watch` "
             "via --slice and --acquisition (or --mosaic). "
             "Numbers accept zero padding; do not use :04d format specifiers. Literals and labels are case-sensitive. "
             "Suffixes/extensions may be literals or placeholders; matching an extension does not add support for its file format."
@@ -297,118 +288,23 @@ class JSONParams(BaseModel):
     )
 
 
-class PSOCTProcessingParams(BaseModel):
-    """MATLAB processing parameters that are project-level constants."""
-
-    interpolation_method: Literal["wavelength", "phase_calibration"] = Field(
-        default="wavelength", description="wavelength preserves the existing wave-pixel calibration. phase_calibration interpolates from dphase onto linPhase loaded from interpolation_path.",
-    )
-    interpolation_path: Path | None = Field(
-        default=None, description="Calibration directory containing dphase.mat (variable dphase) and linPhase.mat (variable linPhase). Both must be real, finite vectors matching the spectral sample count; linPhase must be uniformly spaced.",
-    )
-    dphase_file: Path | None = Field(
-        default=None, description="Path to the .mat file containing variable dphase. Overrides interpolation_path/dphase.mat. Real finite vector matching the spectral sample count.",
-    )
-    lin_phase_file: Path | None = Field(
-        default=None, description="Path to the .mat file containing variable linPhase. Overrides interpolation_path/linPhase.mat. Uniformly spaced real finite vector matching the spectral sample count.",
-    )
-    dsp_phase_file: Path | None = Field(
-        default=None, description="Path to the .mat file containing variable dspPhase (radians). Overrides interpolation_path/dspPhase.mat. Used only when phase_calibration_dispersion is true; vector length must match the spectral sample count.",
-    )
-    phase_calibration_dispersion: bool = Field(
-        default=False, description="In phase_calibration mode, use dspPhase.mat (variable dspPhase, radians) from interpolation_path for both channels instead of disp_comp_file. False preserves the existing channel-specific dispersion correction.",
-    )
-    flip_channel2_spectra: bool | None = Field(
-        default=None, description="Reverse channel 2 along the spectral axis before interpolation. null selects true for wavelength mode (legacy behavior), false for phase_calibration. Calibration vectors must describe the selected sample ordering.",
-    )
-
-    save_volume_outputs: bool = Field(
-        default=False,
-        description=("Save per-tile dBI, R3D and O3D volume files. Disable for enface-only "
-                     "disk output; intermediate volumes are still computed in memory. "
-                     "Also skips volume validation, mosaic volume stitching and volume uploads. "
-                     "Existing files are not deleted; raw archives and enface workflows are unaffected."),
-    )
-
-    save_complex_outputs: bool = Field(
-        default=False,
-        description=("Spectral input only: save each tile's complex (Jones) volume that "
-                     "spectral2complex computes, then archive it with complex_tile_name_format "
-                     "next to the raw tiles and upload it to DANDI with them. About 2x the size "
-                     "of the spectral tile (~1.1 GB per 350x350 tile with 1152 samples). "
-                     "Needs archive_path. The archived/uploaded copies are gzipped (.nii.gz) and "
-                     "kept; the uncompressed slice-NN/complex copy is deleted once its gzipped "
-                     "archive copy is validated."),
-    )
-
-    disp_comp_file: Path | None = Field(
-        default=None,
-        description=(
-            "Path to dispersion compensation file"
-            "if None, MATLAB toolbox default is used"
-        ),
-    )
-
-    enface_offset: int = Field(
-        default=0,
-        ge=0,
-        description="Offset from the surface for enface computation",
-    )
-    enface_depth: int = Field(
-        default=70,
-        ge=0,
-        description="Number of pixels below the surface for enface computation",
-    )
-    ori_method: str = Field(
-        default="circularMean",
-        description=("Orientation estimation method"),
-    )
-    ori_method_args: Dict[str, Any] = Field(
-        default_factory=dict,
-        description="Extra args for orientation method",
-    )
-    biref_method: str = Field(
-        default="legacy",
-        description="Birefringence method",
-    )
-    biref_method_args: Dict[str, Any] = Field(
-        default_factory=dict,
-        description="Extra args for birefringence method",
-    )
-    save_enface_2d_as_3d: bool = Field(
-        default=True,
-        description="Save 2D enface outputs as 3D Volume with third dimension = 1",
-    )
-
-    flip_phase: bool = Field(
-        default=False,
-        description="Flip phase sign convention when converting from complex to volume",
-    )
-    phase_offset_deg: float = Field(
-        default=100.0,
-        description="Phase offset in degrees before conversion to radians for MATLAB ",
-    )
-    flip_z: bool = Field(
-        default=True,
-        description="Flip z-axis ordering when converting from complex to volume",
-    )
-
-    surface_spec: Optional[str] = Field(
-        default="gradient",
-        description="Surface extraction spec string",
-    )
-    matlab_num_workers: Optional[int] = Field(
-        default=None,
-        ge=1,
-        description=(
-            "Optional MATLAB parallel worker count for spectral-to-processed batch. "
-            "If None, MATLAB default pool size is used."
-        ),
-    )
-    matlab_pool_type: Literal["process", "thread"] = Field(
-        default="process",
-        description="MATLAB pool type for spectral-to-processed batch execution.",
-    )
+# Fields of blocks saved before MATLAB processing was removed; dropped on load.
+REMOVED_FIELDS = frozenset({
+    "matlab_processing_enabled",
+    "matlab_root",
+    "processing",
+    "complex_tile_name_format",
+    "volume_modalities",
+    "stitch_3d_volumes",
+    "mosaic_volume_format",
+    "mosaic_mask_format",
+    "slice_registered_format",
+    "mask_threshold_normal",
+    "mask_threshold_tilted",
+    "crop_focus_plane_depth",
+    "crop_focus_plane_offset",
+    "stitched_enface_slack_upload",
+})
 
 
 @with_positions
@@ -428,20 +324,26 @@ class PSOCTScanConfigModel(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def drop_enface_preview(cls, value: Any) -> Any:
-        """Blocks saved before enface_preview was removed: keep only orientation_units.
+    def drop_removed_fields(cls, value: Any) -> Any:
+        """Let blocks saved by older versions load.
 
-        Preview file names now come from acquisition.filename_pattern and
-        filename_modality_map; the grid is fixed; enabling moved to watch flags.
+        - enface_preview: preview file names now come from acquisition.filename_pattern
+          and filename_modality_map, and the grid is fixed; only its
+          orientation_units is kept (moved to acquisition).
+        - MATLAB processing was removed: its options and the fields that only
+          described MATLAB outputs (REMOVED_FIELDS) are dropped.
         """
-        if not isinstance(value, dict) or "enface_preview" not in value:
+        if not isinstance(value, dict):
             return value
-        value = dict(value)
-        legacy = value.pop("enface_preview") or {}
-        units = legacy.get("orientation_units") if isinstance(legacy, dict) else None
-        acquisition = value.get("acquisition")
-        if units and isinstance(acquisition, dict):
-            value["acquisition"] = {"orientation_units": units, **acquisition}
+        if "enface_preview" not in value and not REMOVED_FIELDS.intersection(value):
+            return value
+        value = {k: v for k, v in value.items() if k not in REMOVED_FIELDS}
+        if "enface_preview" in value:
+            legacy = value.pop("enface_preview") or {}
+            units = legacy.get("orientation_units") if isinstance(legacy, dict) else None
+            acquisition = value.get("acquisition")
+            if units and isinstance(acquisition, dict):
+                value["acquisition"] = {"orientation_units": units, **acquisition}
         return value
 
     project_name: str = Field(
@@ -452,16 +354,6 @@ class PSOCTScanConfigModel(BaseModel):
     project_base_path: Path = Field(
         ...,
         description="Base filesystem path for project data. All intermediate and output files should be stored under this path.",
-    )
-
-    matlab_processing_enabled: bool = Field(
-        default=False,
-        description=(
-            "Enable MATLAB-based tile-batch processing and slice registration for this block. "
-            "When false, these flows skip before processing or updating processing "
-            "milestones. Raw-tile archive/upload (a separate flow) and non-MATLAB "
-            "flows are unaffected. Does not stop already-running MATLAB sessions."
-        ),
     )
 
     mosaics_per_slice: Literal[2, 3] = Field(
@@ -479,28 +371,19 @@ class PSOCTScanConfigModel(BaseModel):
         default_factory=JSONParams,
         description=(
             "User-entered fields of the BIDS sidecar JSON written next to each archived "
-            "raw/complex tile when the bids-sidecars-enabled Prefect Variable is true"
-        ),
-    )
-
-    stitched_enface_slack_upload: bool = Field(
-        default=True,
-        description=(
-            "Post the pipeline's stitched 2D enface mosaics (slice-NN/stitched/mosaic_NNN_*.jpg) "
-            "to Slack. The JPEGs are always written; when false, only the acquisition "
-            "enface previews from `ops oct watch` go to Slack."
+            "raw tile when the bids-sidecars-enabled Prefect Variable is true"
         ),
     )
 
     delete_spectral_after_previews: bool = Field(
         default=False,
         description=(
-            "Delete a slice's raw spectral tiles as the slice's last operation: once the "
-            "acquisition enface preview has finished for every mosaic, every archive, "
-            "MATLAB processing, stitching, registration and DANDI upload this block "
-            "enables is done for the slice, and no flow run for the slice is still "
-            "active. Checked every 5 minutes by sweep-spectral-cleanup (served by "
-            "`ops oct serve all <project>`). Enface maps are kept."
+            "Delete a slice's raw spectral tiles as the slice's last operation: once every "
+            "mosaic's en-face maps are stitched (MOSAIC_ENFACE_STITCHED), every archive "
+            "and DANDI upload this block enables is done for the slice, and no flow run "
+            "for the slice is still active. Checked every 5 minutes by "
+            "sweep-spectral-cleanup (served by `ops oct serve all <project>`). Enface "
+            "maps are kept."
         ),
     )
 
@@ -536,26 +419,6 @@ class PSOCTScanConfigModel(BaseModel):
             "If 'project_name' is not 'sub-<subject_id>', then replace 'project_name' with 'sub-<subject_id>' in the template for BIDS compliance"
         ),
     )
-    complex_tile_name_format: str = Field(
-        default=(
-            "{project_name}_sample-slice{slice_id:04d}_acq-{acq}_chunk-{tile_id:04d}"
-            "_desc-complex_OCT.nii.gz"
-        ),
-        description=(
-            "Filename template for archived complex tiles when "
-            "processing.save_complex_outputs is true "
-            "(supports placeholders: project_name, slice_id, tile_id, acq)"
-        ),
-    )
-    mosaic_volume_format: str = Field(
-        default=(
-            "{project_name}_sample-slice{slice_id:04d}_acq-{acq}_proc-{modality}_OCT.ome.zarr"
-        ),
-        description=(
-            "Filename template for stitched 3D volume outputs "
-            "(supports placeholders: project_name, slice_id, acq, modality)"
-        ),
-    )
     mosaic_enface_format: str = Field(
         default=(
             "{project_name}_sample-slice{slice_id:04d}_acq-{acq}_proc-{modality}_OCT.nii.gz"
@@ -565,21 +428,6 @@ class PSOCTScanConfigModel(BaseModel):
             "(supports placeholders: project_name, slice_id, acq, modality)"
         ),
     )
-    mosaic_mask_format: str = Field(
-        default=("{project_name}_sample-slice{slice_id:04d}_acq-{acq}_OCT_mask.nii.gz"),
-        description=(
-            "Filename template for stitched mask outputs "
-            "(supports placeholders: project_name, slice_id, acq)"
-        ),
-    )
-    slice_registered_format: str = Field(
-        default=("{project_name}_sample-slice{slice_id:04d}_proc-3daxis_OCT.nii.gz"),
-        description=(
-            "Filename template for slice-registered axis outputs "
-            "(supports placeholders: project_name, slice_id)"
-        ),
-    )
-
     enface_modalities: List[EnfaceModality] = Field(
         default=[
             EnfaceModality.RET,
@@ -589,51 +437,11 @@ class PSOCTScanConfigModel(BaseModel):
             EnfaceModality.SURF,
             EnfaceModality.AIP,
         ],
-        description="Enface modalities to computed, exported, and stitched, aip is always included",
-    )
-    volume_modalities: List[VolumeModality] = Field(
-        default=[VolumeModality.DBI, VolumeModality.R3D, VolumeModality.O3D],
-        description="3D volume modalities to exported",
-    )
-
-    stitch_3d_volumes: bool = Field(
-        default=False,
         description=(
-            "Enable 3D mosaic volume stitching (including focus finding) and "
-            "mosaic volume uploads. When false, both are skipped without setting "
-            "volume milestones or emitting volume events. Per-tile volumes are "
-            "still saved (see processing.save_volume_outputs); enface workflows "
-            "are unaffected."
+            "Enface modalities of the project's outputs. Not read by the current "
+            "pipeline: the en-face stitch uses the maps named in "
+            "acquisition.filename_modality_map"
         ),
-    )
-    mask_threshold_normal: float = Field(
-        default=60.0,
-        ge=0.0,
-        description="Threshold for mask generation and coordinate processing for normal illumination (default: 60.0)",
-    )
-    mask_threshold_tilted: float = Field(
-        default=55.0,
-        ge=0.0,
-        description="Threshold for mask generation and coordinate processing for tilted illumination (default: 55.0)",
-    )
-
-    crop_focus_plane_depth: int = Field(
-        default=500,
-        ge=1,
-        description="Focus-plane crop depth for 3D volume stitching (default: 500)",
-    )
-    crop_focus_plane_offset: int = Field(
-        default=30,
-        ge=0,
-        description="Focus-plane crop offset for 3D volume stitching (default: 30)",
-    )
-    matlab_root: Path | None = Field(
-        default_factory=psoct_toolbox.get_matlab_root,
-        description="MATLAB installation root used by psoct_toolbox execution",
-    )
-    processing: PSOCTProcessingParams = Field(
-        default_factory=PSOCTProcessingParams,
-        description="Project-level MATLAB processing options",
     )
     zarr_config: ZarrConfig = Field(
         ...,

@@ -244,8 +244,8 @@ def processed_output_prefix(mosaic_id: int, tile_index: int) -> str:
     """
     Basename stem for per-tile processed NIfTIs.
 
-    Matches MATLAB ``psoct.file.internal.buildProcessedOutputPrefix`` and Fiji-style
-    ``{mosaic_prefix}_image_{tile:04d}`` (no extension).
+    ``{mosaic_prefix}_image_{tile:04d}`` (no extension), the naming of the
+    per-tile outputs the removed MATLAB pipeline wrote; kept for its replacement.
     """
     return f"{mosaic_prefix(mosaic_id)}_image_{tile_index:04d}"
 
@@ -392,13 +392,6 @@ class MosaicContext(BaseModel):
         if self.is_normal_config:
             return acq.tile_overlap_x_normal, acq.tile_overlap_y_normal
         return acq.tile_overlap_x_tilted, acq.tile_overlap_y_tilted
-
-    def mask_threshold(self, config: PSOCTScanConfigModel) -> float:
-        return (
-            config.mask_threshold_normal
-            if self.is_normal_config
-            else config.mask_threshold_tilted
-        )
 
 
 def mosaic_context_from_ids(

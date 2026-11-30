@@ -53,12 +53,7 @@ def test_linc_uploads_are_refused() -> None:
     import pytest
 
     from opticstream.flows.lsm.strip_upload_flow import upload_strip_to_dandi_flow
-    from opticstream.flows.psoct.mosaic_upload_flow import (
-        upload_mosaic_enface_to_dandi_flow,
-    )
-    from opticstream.flows.psoct.mosaic_volume_upload_flow import (
-        upload_mosaic_volume_to_dandi_flow,
-    )
+    from opticstream.flows.psoct.tile_batch_upload_flow import upload_to_dandi_tile_batch
     from opticstream.tasks.dandi_upload import upload_to_dandi_batch
 
     with pytest.raises(ValueError, match="LINC uploads are deprecated"):
@@ -66,8 +61,7 @@ def test_linc_uploads_are_refused() -> None:
 
     for flow in (
         upload_strip_to_dandi_flow,
-        upload_mosaic_enface_to_dandi_flow,
-        upload_mosaic_volume_to_dandi_flow,
+        upload_to_dandi_tile_batch,
     ):
         default = inspect.signature(flow.fn).parameters["dandi_instance"].default
         assert default == "dandi", flow.name

@@ -16,7 +16,7 @@ def format_defaults(model):
 class NameFormatDefaultsTests(unittest.TestCase):
     def test_numbers_are_zero_padded_to_four(self):
         formats = {**format_defaults(PSOCTScanConfigModel), **format_defaults(LSMScanConfigModel)}
-        self.assertGreaterEqual(len(formats), 8)
+        self.assertGreaterEqual(len(formats), 4)
         for name, template in formats.items():
             specs = {field: spec for _, field, spec, _ in Formatter().parse(template)
                      if field in NUMBERED}
